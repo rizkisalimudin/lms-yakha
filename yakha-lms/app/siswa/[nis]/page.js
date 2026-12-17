@@ -51,31 +51,68 @@ function SiswaDetailContent() {
   async function loadSiswaData(showNotice = true) {
     setLoading(true);
     setQueueCount(getQueue().length);
+    const errors = [];
     try {
-      const [cfgRows, clsRows, tchRows, stdRows, asgRows, subRows] =
-        await Promise.all([
-          syncPull(TABLES.schoolSettings, null, false),
-          syncPull(TABLES.classes, "created_at", false),
-          syncPull(TABLES.teachers, "created_at", false),
-          syncPull(TABLES.students, "created_at", false),
-          syncPull(TABLES.assignments, "created_at", false),
-          syncPull(TABLES.submissions, "submitted_at", false),
-        ]);
+      const results = await Promise.allSettled([
+        syncPull(TABLES.schoolSettings, null, false),
+        syncPull(TABLES.classes, "created_at", false),
+        syncPull(TABLES.teachers, "created_at", false),
+        syncPull(TABLES.students, "created_at", false),
+        syncPull(TABLES.assignments, "created_at", false),
+        syncPull(TABLES.submissions, "submitted_at", false),
+      ]);
 
-      const cfg =
-        cfgRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cfgRows[0];
-      if (cfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cfg });
+      const [cfgRes, clsRes, tchRes, stdRes, asgRes, subRes] = results;
 
-      setClasses(clsRows);
-      setTeachers(tchRows);
-      setStudents(stdRows);
-      setAssignments(asgRows);
-      setSubmissions(subRows);
+      if (cfgRes.status === "fulfilled") {
+        const cfgRows = cfgRes.value || [];
+        const cfg =
+          cfgRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cfgRows[0];
+        if (cfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cfg });
+      } else {
+        errors.push(cfgRes.reason?.message || "Gagal memuat pengaturan sekolah");
+      }
+
+      if (clsRes.status === "fulfilled") {
+        setClasses(clsRes.value || []);
+      } else {
+        errors.push(clsRes.reason?.message || "Gagal memuat kelas");
+      }
+
+      if (tchRes.status === "fulfilled") {
+        setTeachers(tchRes.value || []);
+      } else {
+        errors.push(tchRes.reason?.message || "Gagal memuat guru");
+      }
+
+      if (stdRes.status === "fulfilled") {
+        setStudents(stdRes.value || []);
+      } else {
+        errors.push(stdRes.reason?.message || "Gagal memuat siswa");
+      }
+
+      if (asgRes.status === "fulfilled") {
+        setAssignments(asgRes.value || []);
+      } else {
+        errors.push(asgRes.reason?.message || "Gagal memuat tugas");
+      }
+
+      if (subRes.status === "fulfilled") {
+        setSubmissions(subRes.value || []);
+      } else {
+        errors.push(subRes.reason?.message || "Gagal memuat pengumpulan tugas");
+      }
 
       if (showNotice) {
-        setStatusMessage(
-          "Halaman siswa tersinkron dengan Supabase & Local Storage."
-        );
+        if (errors.length === 0) {
+          setStatusMessage(
+            "Halaman siswa tersinkron dengan Supabase & Local Storage."
+          );
+        } else {
+          setStatusMessage(
+            `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
+          );
+        }
       }
     } catch (err) {
       setStatusMessage(err.message);
