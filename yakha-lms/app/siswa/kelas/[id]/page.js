@@ -179,6 +179,36 @@ function SiswaKelasContent() {
       </div>
 
       <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-slate-900">
+            Daftar Siswa Kelas ({students.length})
+          </h2>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {students.map((std) => (
+            <Link
+              key={std.id}
+              href={`/siswa/profil/${std.id}`}
+              className="rounded-xl border border-slate-200 p-4 transition hover:border-emerald-500"
+            >
+              <p className="font-bold text-slate-900">{std.full_name || "Nama Siswa"}</p>
+              <p className="mt-1 text-xs text-slate-500">NIS: {std.nis || "-"}</p>
+              <p className="mt-3 text-xs font-semibold text-emerald-700">
+                Buka Halaman Siswa →
+              </p>
+            </Link>
+          ))}
+
+          {students.length === 0 && (
+            <p className="col-span-full py-4 text-center text-sm text-slate-400">
+              Belum ada data siswa terdaftar di kelas ini.
+            </p>
+          )}
+        </div>
+      </section>
+
+      <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6">
         <h2 className="text-lg font-bold text-slate-900">1. Tugas Aktif di Kelas</h2>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {assignments.map((asg) => (
