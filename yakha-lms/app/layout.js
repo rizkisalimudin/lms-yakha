@@ -1,34 +1,62 @@
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import YakhaBackdrop from "@/components/YakhaBackdrop";
 import YakhaTopNav from "@/components/YakhaTopNav";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
 export const metadata = {
-  title: "LMS SMP YAKHA BANYURESMI",
+  title: {
+    default: "SMP YAKHA",
+    template: "%s | SMP YAKHA",
+  },
   description:
-    "Learning Management System terintegrasi SMP YAKHA BANYURESMI dengan sinkronisasi Supabase & Local Storage.",
+    "Sistem manajemen pembelajaran, materi, tugas, literasi, dan informasi sekolah.",
+  icons: {
+    icon: "/logoyakha.jpg",
+    shortcut: "/logoyakha.jpg",
+    apple: "/logoyakha.jpg",
+  },
+};
+
+const KONFIG_LATAR_GLOBAL = {
+  logoTengahUrl: "/logoyakha.jpg",
+  overlayWarna:
+    "linear-gradient(135deg, rgba(248, 250, 252, 0.92) 0%, rgba(239, 246, 255, 0.90) 100%)",
 };
 
 export default function RootLayout({ children }) {
+  const styleLapisanLogo = {
+    backgroundImage: `url("${KONFIG_LATAR_GLOBAL.logoTengahUrl}")`,
+    backgroundPosition: "center center",
+    backgroundRepeat: "no-repeat",
+    backgroundSize: "min(420px, 65vw)",
+    opacity: 0.14,
+  };
+
   return (
-    <html lang="id">
+    <html lang="id" suppressHydrationWarning>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} relative min-h-screen antialiased bg-[#0b2545] text-slate-900`}
+        suppressHydrationWarning
+        className="relative min-h-screen w-full overflow-x-hidden text-slate-900 antialiased"
       >
         <YakhaBackdrop />
-        <div className="relative z-10 min-h-screen flex flex-col">
+
+        {/* Lapisan Dasar & Overlay Seragam */}
+        <div
+          aria-hidden="true"
+          style={{ background: KONFIG_LATAR_GLOBAL.overlayWarna }}
+          className="pointer-events-none fixed inset-0 z-0"
+        />
+
+        {/* Logo /logoyakha.jpg Simetris di Tengah */}
+        <div
+          aria-hidden="true"
+          style={styleLapisanLogo}
+          className="pointer-events-none fixed inset-0 z-0"
+        />
+
+        {/* Navigasi Utama & Konten Halaman */}
+        <div className="relative z-10 flex min-h-screen flex-col">
           <YakhaTopNav />
-          <div className="flex-1">{children}</div>
+          <main className="flex-1 w-full min-w-0">{children}</main>
         </div>
       </body>
     </html>
