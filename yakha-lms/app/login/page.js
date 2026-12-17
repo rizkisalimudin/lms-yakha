@@ -31,6 +31,46 @@ const ROLES = [
   },
 ];
 
+const META_PREFIX = "YAKHA_META_V1__:";
+
+function extractYakhaMeta(rawValue) {
+  if (!rawValue || typeof rawValue !== "string") return null;
+  if (!rawValue.startsWith(META_PREFIX)) return null;
+
+  try {
+    const parsed = JSON.parse(rawValue.slice(META_PREFIX.length));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveSchoolDisplay(rawSchool) {
+  const merged = { ...DEFAULT_SCHOOL_SETTINGS, ...(rawSchool || {}) };
+
+  const metaFromConcept = extractYakhaMeta(merged.concept_label);
+  const metaFromVision = extractYakhaMeta(merged.vision);
+  const metaFromName = extractYakhaMeta(merged.school_name);
+  const meta = metaFromConcept || metaFromVision || metaFromName;
+
+  const cleanConceptLabel = metaFromConcept
+    ? metaFromConcept?.identity?.concept_label || DEFAULT_SCHOOL_SETTINGS.concept_label
+    : merged.concept_label || DEFAULT_SCHOOL_SETTINGS.concept_label;
+
+  const cleanSchoolName = metaFromName
+    ? metaFromName?.identity?.school_name || DEFAULT_SCHOOL_SETTINGS.school_name
+    : extractYakhaMeta(merged.school_name)
+    ? DEFAULT_SCHOOL_SETTINGS.school_name
+    : merged.school_name || DEFAULT_SCHOOL_SETTINGS.school_name;
+
+  return {
+    ...merged,
+    school_name: cleanSchoolName,
+    concept_label: cleanConceptLabel,
+    meta,
+  };
+}
+
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -39,7 +79,7 @@ function LoginContent() {
   const [role, setRole] = useState("siswa");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [school, setSchool] = useState(DEFAULT_SCHOOL_SETTINGS);
+  const [school, setSchool] = useState(() => resolveSchoolDisplay(DEFAULT_SCHOOL_SETTINGS));
   const [activeUser, setActiveUser] = useState(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [loading, setLoading] = useState(false);
@@ -54,12 +94,12 @@ function LoginContent() {
 
     const cached = getLocalRows(TABLES.schoolSettings);
     const found = cached.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cached[0];
-    if (found) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...found });
+    if (found) setSchool(resolveSchoolDisplay(found));
 
     syncPull(TABLES.schoolSettings, null, false)
       .then((rows) => {
         const s = rows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || rows[0];
-        if (s) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...s });
+        if (s) setSchool(resolveSchoolDisplay(s));
       })
       .catch(() => {});
   }, [timeoutReason]);
@@ -101,12 +141,13 @@ function LoginContent() {
       <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <div className="flex items-center justify-between gap-2">
           <span
-            className="rounded-full px-3 py-1 text-xs font-semibold text-white"
+            className="max-w-[75%] truncate rounded-full px-3 py-1 text-xs font-semibold text-white"
             style={{ backgroundColor: accentColor }}
+            title={school.concept_label}
           >
-            {school.concept_label || "Portal Belajar Digital Terpadu"}
+            {school.concept_label}
           </span>
-          <Link href="/" className="text-xs font-medium text-slate-600 hover:underline">
+          <Link href="/" className="shrink-0 text-xs font-medium text-slate-600 hover:underline">
             Beranda →
           </Link>
         </div>
