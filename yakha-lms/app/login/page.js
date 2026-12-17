@@ -31,18 +31,31 @@ const ROLES = [
   },
 ];
 
-const META_PREFIX = "YAKHA_META_V1__:";
+const META_PREFIXES = ["__YAKHA_META_V1__:", "YAKHA_META_V1__:"];
+const DEFAULT_CONCEPT_LABEL = "Portal Belajar Digital Terpadu";
+const DEFAULT_SCHOOL_NAME = "SMP YAKHA BANYURESMI";
 
 function extractYakhaMeta(rawValue) {
   if (!rawValue || typeof rawValue !== "string") return null;
-  if (!rawValue.startsWith(META_PREFIX)) return null;
+
+  const matchedPrefix = META_PREFIXES.find((prefix) => rawValue.startsWith(prefix));
+  if (!matchedPrefix) return null;
 
   try {
-    const parsed = JSON.parse(rawValue.slice(META_PREFIX.length));
+    const parsed = JSON.parse(rawValue.slice(matchedPrefix.length));
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
   }
+}
+
+function stripRawMetaIfAny(rawValue, fallback = "") {
+  if (!rawValue || typeof rawValue !== "string") return fallback;
+  const matchedPrefix = META_PREFIXES.find((prefix) => rawValue.includes(prefix));
+  if (!matchedPrefix) return rawValue.trim() || fallback;
+  const idx = rawValue.indexOf(matchedPrefix);
+  const before = rawValue.slice(0, idx).trim();
+  return before || fallback;
 }
 
 function resolveSchoolDisplay(rawSchool) {
@@ -54,14 +67,22 @@ function resolveSchoolDisplay(rawSchool) {
   const meta = metaFromConcept || metaFromVision || metaFromName;
 
   const cleanConceptLabel = metaFromConcept
-    ? metaFromConcept?.identity?.concept_label || DEFAULT_SCHOOL_SETTINGS.concept_label
-    : merged.concept_label || DEFAULT_SCHOOL_SETTINGS.concept_label;
+    ? metaFromConcept?.identity?.concept_label ||
+      DEFAULT_SCHOOL_SETTINGS.concept_label ||
+      DEFAULT_CONCEPT_LABEL
+    : stripRawMetaIfAny(
+        merged.concept_label,
+        DEFAULT_SCHOOL_SETTINGS.concept_label || DEFAULT_CONCEPT_LABEL
+      );
 
   const cleanSchoolName = metaFromName
-    ? metaFromName?.identity?.school_name || DEFAULT_SCHOOL_SETTINGS.school_name
-    : extractYakhaMeta(merged.school_name)
-    ? DEFAULT_SCHOOL_SETTINGS.school_name
-    : merged.school_name || DEFAULT_SCHOOL_SETTINGS.school_name;
+    ? metaFromName?.identity?.school_name ||
+      DEFAULT_SCHOOL_SETTINGS.school_name ||
+      DEFAULT_SCHOOL_NAME
+    : stripRawMetaIfAny(
+        merged.school_name,
+        DEFAULT_SCHOOL_SETTINGS.school_name || DEFAULT_SCHOOL_NAME
+      );
 
   return {
     ...merged,

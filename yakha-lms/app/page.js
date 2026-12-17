@@ -55,6 +55,13 @@ const DEFAULT_SOCIAL_LINKS = [
 
 const META_MARKER = "__YAKHA_META_V1__:";
 
+export function stripYakhaMeta(value) {
+  if (typeof value !== "string") return "";
+  const idx = value.indexOf(META_MARKER);
+  if (idx === -1) return value.trim();
+  return value.slice(0, idx).trim();
+}
+
 function parseSchoolData(rawSchool = {}) {
   const merged = {
     ...DEFAULT_SCHOOL_SETTINGS,
@@ -62,15 +69,19 @@ function parseSchoolData(rawSchool = {}) {
     ...rawSchool,
   };
 
+  const rawConcept = String(merged.concept_label || "");
+  const cleanRawSchoolName =
+    stripYakhaMeta(merged.school_name) || DEFAULT_IDENTITY.school_name;
+  const cleanRawVision = stripYakhaMeta(merged.vision);
+
   const baseIdentity = {
-    school_name: merged.school_name || DEFAULT_IDENTITY.school_name,
+    school_name: cleanRawSchoolName,
     curriculum_info: DEFAULT_IDENTITY.curriculum_info,
     foundation_name: DEFAULT_IDENTITY.foundation_name,
     address: DEFAULT_IDENTITY.address,
-    concept_label: merged.concept_label || DEFAULT_IDENTITY.concept_label,
+    concept_label:
+      stripYakhaMeta(rawConcept) || DEFAULT_IDENTITY.concept_label,
   };
-
-  const rawConcept = String(merged.concept_label || "");
 
   if (rawConcept.startsWith(META_MARKER)) {
     try {
@@ -78,26 +89,37 @@ function parseSchoolData(rawSchool = {}) {
       const meta = parsed?.identity || {};
       const identity = {
         school_name:
-          meta.school_name || merged.school_name || DEFAULT_IDENTITY.school_name,
+          stripYakhaMeta(meta.school_name) ||
+          cleanRawSchoolName ||
+          DEFAULT_IDENTITY.school_name,
         curriculum_info:
-          meta.curriculum_info || DEFAULT_IDENTITY.curriculum_info,
+          stripYakhaMeta(meta.curriculum_info) ||
+          DEFAULT_IDENTITY.curriculum_info,
         foundation_name:
-          meta.foundation_name || DEFAULT_IDENTITY.foundation_name,
-        address: meta.address || DEFAULT_IDENTITY.address,
+          stripYakhaMeta(meta.foundation_name) ||
+          DEFAULT_IDENTITY.foundation_name,
+        address: stripYakhaMeta(meta.address) || DEFAULT_IDENTITY.address,
         concept_label:
-          meta.concept_label || DEFAULT_IDENTITY.concept_label,
+          stripYakhaMeta(meta.concept_label) || DEFAULT_IDENTITY.concept_label,
       };
       const socials = Array.isArray(parsed?.socials)
-        ? parsed.socials
+        ? parsed.socials.map((soc) => ({
+            ...soc,
+            name: stripYakhaMeta(soc?.name) || "Media Sosial",
+            handle: stripYakhaMeta(soc?.handle) || "",
+            href: soc?.href || "https://instagram.com",
+          }))
         : DEFAULT_SOCIAL_LINKS;
       const logoSrc =
         typeof parsed?.logo_src === "string" && parsed.logo_src.trim()
           ? parsed.logo_src.trim()
           : DEFAULT_LOGO_SRC;
+
       return {
         school: {
           ...merged,
           school_name: identity.school_name,
+          vision: cleanRawVision,
           concept_label: identity.concept_label,
         },
         identity,
@@ -112,7 +134,9 @@ function parseSchoolData(rawSchool = {}) {
   return {
     school: {
       ...merged,
-      concept_label: rawConcept || DEFAULT_IDENTITY.concept_label,
+      school_name: cleanRawSchoolName,
+      vision: cleanRawVision,
+      concept_label: baseIdentity.concept_label,
     },
     identity: baseIdentity,
     socials: DEFAULT_SOCIAL_LINKS,
@@ -125,13 +149,18 @@ function encodeSchoolMeta(identity, socials, logoSrc = DEFAULT_LOGO_SRC) {
     META_MARKER +
     JSON.stringify({
       identity: {
-        school_name: identity.school_name || DEFAULT_IDENTITY.school_name,
+        school_name:
+          stripYakhaMeta(identity.school_name) || DEFAULT_IDENTITY.school_name,
         curriculum_info:
-          identity.curriculum_info || DEFAULT_IDENTITY.curriculum_info,
+          stripYakhaMeta(identity.curriculum_info) ||
+          DEFAULT_IDENTITY.curriculum_info,
         foundation_name:
-          identity.foundation_name || DEFAULT_IDENTITY.foundation_name,
-        address: identity.address || DEFAULT_IDENTITY.address,
-        concept_label: identity.concept_label || DEFAULT_IDENTITY.concept_label,
+          stripYakhaMeta(identity.foundation_name) ||
+          DEFAULT_IDENTITY.foundation_name,
+        address: stripYakhaMeta(identity.address) || DEFAULT_IDENTITY.address,
+        concept_label:
+          stripYakhaMeta(identity.concept_label) ||
+          DEFAULT_IDENTITY.concept_label,
       },
       socials,
       logo_src: logoSrc || DEFAULT_LOGO_SRC,
@@ -262,18 +291,18 @@ export default function HomePage() {
       );
       const cleanIdentity = {
         school_name:
-          String(nextIdentity.school_name || "").trim() ||
+          stripYakhaMeta(nextIdentity.school_name) ||
           DEFAULT_IDENTITY.school_name,
         curriculum_info:
-          String(nextIdentity.curriculum_info || "").trim() ||
+          stripYakhaMeta(nextIdentity.curriculum_info) ||
           DEFAULT_IDENTITY.curriculum_info,
         foundation_name:
-          String(nextIdentity.foundation_name || "").trim() ||
+          stripYakhaMeta(nextIdentity.foundation_name) ||
           DEFAULT_IDENTITY.foundation_name,
         address:
-          String(nextIdentity.address || "").trim() || DEFAULT_IDENTITY.address,
+          stripYakhaMeta(nextIdentity.address) || DEFAULT_IDENTITY.address,
         concept_label:
-          String(nextIdentity.concept_label || "").trim() ||
+          stripYakhaMeta(nextIdentity.concept_label) ||
           DEFAULT_IDENTITY.concept_label,
       };
       const cleanLogo = String(nextLogoSrc || "").trim() || DEFAULT_LOGO_SRC;
@@ -282,7 +311,7 @@ export default function HomePage() {
         ...school,
         id: targetId,
         school_name: cleanIdentity.school_name,
-        vision: String(nextVision || "").trim(),
+        vision: stripYakhaMeta(nextVision || ""),
         concept_label: encodeSchoolMeta(cleanIdentity, nextSocials, cleanLogo),
         updated_at: new Date().toISOString(),
       };
