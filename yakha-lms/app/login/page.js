@@ -90,9 +90,11 @@ export default function LoginPage() {
 
   const [queueItems, setQueueItems] = useState([]);
   const [statusMessage, setStatusMessage] = useState(
-    "Silakan pilih peran dan masuk ke sistem."
+    "Belum ada akun yang masuk. Silakan pilih peran dan masuk."
   );
   const [loading, setLoading] = useState(false);
+
+  const isLoggedIn = Boolean(activeSession && activeSession.role);
 
   async function loadAuthSources(showNotice = false) {
     setLoading(true);
@@ -146,6 +148,15 @@ export default function LoginPage() {
     const savedSession = readStoredSession();
     setActiveSession(savedSession);
 
+    if (savedSession?.role) {
+      setRole(savedSession.role);
+      setStatusMessage(
+        `Sudah masuk sebagai ${savedSession.role.toUpperCase()} (${
+          savedSession.displayName || savedSession.identifier || "-"
+        }).`
+      );
+    }
+
     const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
       (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
     );
@@ -187,15 +198,15 @@ export default function LoginPage() {
       }
     }
     setStatusMessage(
-      "Sesi akun telah diakhiri. Silakan masuk kembali dengan akun yang diinginkan."
+      "Sudah keluar dari akun. Status saat ini: BELUM MASUK."
     );
   }
 
   function handleAdminLogin(e) {
     e.preventDefault();
-    if (activeSession) {
+    if (isLoggedIn) {
       setStatusMessage(
-        "Anda sedang masuk ke akun aktif. Klik 'Keluar Akun' terlebih dahulu untuk ganti akun."
+        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
       );
       return;
     }
@@ -228,9 +239,9 @@ export default function LoginPage() {
 
   function handleTeacherLogin(e) {
     e.preventDefault();
-    if (activeSession) {
+    if (isLoggedIn) {
       setStatusMessage(
-        "Anda sedang masuk ke akun aktif. Klik 'Keluar Akun' terlebih dahulu untuk ganti akun."
+        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
       );
       return;
     }
@@ -275,9 +286,9 @@ export default function LoginPage() {
 
   function handleStudentLogin(e) {
     e.preventDefault();
-    if (activeSession) {
+    if (isLoggedIn) {
       setStatusMessage(
-        "Anda sedang masuk ke akun aktif. Klik 'Keluar Akun' terlebih dahulu untuk ganti akun."
+        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
       );
       return;
     }
@@ -357,16 +368,79 @@ export default function LoginPage() {
           <p className="mt-1 text-xs text-slate-600">{school.concept_label}</p>
         </div>
 
-        {activeSession && (
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
-          >
-            Keluar Akun
-          </button>
-        )}
+        <span
+          className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${
+            isLoggedIn
+              ? "bg-emerald-100 text-emerald-800"
+              : "bg-slate-200 text-slate-700"
+          }`}
+        >
+          {isLoggedIn ? "STATUS: SUDAH MASUK" : "STATUS: BELUM MASUK"}
+        </span>
       </div>
+
+      {/* PANEL STATUS SESI AKUN SELALU TERLIHAT */}
+      {isLoggedIn ? (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-emerald-300 bg-emerald-50 p-5 shadow-sm">
+          <div className="space-y-1">
+            <p className="text-xs font-bold uppercase tracking-wide text-emerald-800">
+              Anda Sudah Masuk Akun ({activeSession.role})
+            </p>
+            <p className="text-lg font-bold text-slate-900">
+              {activeSession.displayName || activeSession.identifier}
+            </p>
+            {activeSession.identifier && (
+              <p className="text-xs text-slate-600">
+                Akun: <strong>{activeSession.identifier}</strong>
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activeSession.role === "guru" && (
+              <Link
+                href="/guru"
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                Masuk ke Ruang Guru →
+              </Link>
+            )}
+            {activeSession.role === "siswa" && (
+              <Link
+                href={
+                  activeSession.nis
+                    ? `/siswa/${encodeURIComponent(activeSession.nis)}`
+                    : "/siswa"
+                }
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                Masuk ke Halaman Siswa →
+              </Link>
+            )}
+            {activeSession.role === "admin" && (
+              <Link
+                href="/admin"
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+              >
+                Masuk ke Portal Admin →
+              </Link>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"
+            >
+              Keluar Akun
+            </button>
+          </div>
+        </section>
+      ) : (
+        <section className="rounded-2xl border border-slate-200 bg-slate-50 px-5 py-4 text-xs text-slate-700">
+          <strong>Status Sesi:</strong> Anda <strong>belum masuk</strong> ke akun
+          mana pun. Isi form di bawah untuk masuk.
+        </section>
+      )}
 
       <SyncStatusBanner
         statusMessage={statusMessage}
@@ -377,71 +451,20 @@ export default function LoginPage() {
         onClearQueue={handleClearQueue}
       />
 
-      {activeSession ? (
-        <section className="space-y-4 rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold uppercase text-emerald-800">
-                Akun Sedang Aktif ({activeSession.role})
-              </span>
-              <h2 className="mt-2 text-xl font-bold text-slate-900">
-                {activeSession.displayName || activeSession.identifier}
-              </h2>
-              {activeSession.identifier && (
-                <p className="text-xs text-slate-600">
-                  Identitas akun: <strong>{activeSession.identifier}</strong>
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"
-            >
-              Keluar Akun untuk Ganti Akun
-            </button>
-          </div>
-
-          <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
-            Form login ke akun lain dikunci selama akun ini masih masuk. Klik{" "}
-            <strong>Keluar Akun</strong> terlebih dahulu jika ingin masuk dengan
-            akun atau peran lain.
+      <div
+        className={`rounded-2xl border border-slate-200 bg-white p-6 shadow-sm ${
+          isLoggedIn ? "opacity-60" : ""
+        }`}
+      >
+        {isLoggedIn && (
+          <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900">
+            Form login ke akun lain dikunci karena Anda sudah masuk sebagai{" "}
+            <strong>{activeSession.displayName || activeSession.identifier}</strong>.
+            Klik <strong>Keluar Akun</strong> di atas untuk berganti akun.
           </p>
+        )}
 
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            {activeSession.role === "guru" && (
-              <Link
-                href="/guru"
-                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
-              >
-                Lanjut ke Ruang Guru →
-              </Link>
-            )}
-            {activeSession.role === "siswa" && (
-              <Link
-                href={
-                  activeSession.nis
-                    ? `/siswa/${encodeURIComponent(activeSession.nis)}`
-                    : "/siswa"
-                }
-                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
-              >
-                Lanjut ke Halaman Siswa →
-              </Link>
-            )}
-            {activeSession.role === "admin" && (
-              <Link
-                href="/admin"
-                className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
-              >
-                Lanjut ke Portal Admin →
-              </Link>
-            )}
-          </div>
-        </section>
-      ) : (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <fieldset disabled={isLoggedIn} className="space-y-5 disabled:cursor-not-allowed">
           <div className="flex flex-wrap gap-2 border-b border-slate-100 pb-4">
             <button
               type="button"
@@ -482,7 +505,7 @@ export default function LoginPage() {
             <form
               onSubmit={handleTeacherLogin}
               autoComplete="off"
-              className="mt-5 space-y-4"
+              className="space-y-4"
             >
               <h2 className="text-lg font-bold text-slate-900">Login Guru</h2>
               <div>
@@ -514,7 +537,7 @@ export default function LoginPage() {
               </div>
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || isLoggedIn}
                 className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 Masuk ke Ruang Guru
@@ -526,7 +549,7 @@ export default function LoginPage() {
             <form
               onSubmit={handleStudentLogin}
               autoComplete="off"
-              className="mt-5 space-y-4"
+              className="space-y-4"
             >
               <h2 className="text-lg font-bold text-slate-900">Login Siswa</h2>
               <div>
@@ -558,7 +581,7 @@ export default function LoginPage() {
               </div>
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || isLoggedIn}
                 className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 Masuk ke Halaman Siswa
@@ -570,7 +593,7 @@ export default function LoginPage() {
             <form
               onSubmit={handleAdminLogin}
               autoComplete="off"
-              className="mt-5 space-y-4"
+              className="space-y-4"
             >
               <h2 className="text-lg font-bold text-slate-900">Login Admin</h2>
               <div>
@@ -603,15 +626,15 @@ export default function LoginPage() {
               </div>
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || isLoggedIn}
                 className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 Masuk ke Portal Admin
               </button>
             </form>
           )}
-        </div>
-      )}
+        </fieldset>
+      </div>
     </main>
   );
 }
