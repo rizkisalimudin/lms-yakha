@@ -1,10 +1,11 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "@/lib/lmsSchema";
 import {
+  clearQueue,
   getLocalRows,
   getQueue,
   syncCreate,
@@ -13,6 +14,12 @@ import {
   syncUpdate,
 } from "@/lib/syncStore";
 import { uploadSubmissionPhoto } from "@/lib/storageUpload";
+import {
+  findStudentByIdentifier,
+  getStudentDisplayName,
+  matchesStudentSubmission,
+} from "@/lib/studentIdentity";
+import SyncStatusBanner from "@/components/SyncStatusBanner";
 
 function formatStudentLabel(rawNis = "") {
   const clean = decodeURIComponent(String(rawNis || "")).trim();
@@ -20,6 +27,14 @@ function formatStudentLabel(rawNis = "") {
   return clean
     .replace(/[-_]+/g, " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function isSubmissionGraded(sub) {
+  return (
+    sub?.score !== null &&
+    sub?.score !== undefined &&
+    String(sub.score).trim() !== ""
+  );
 }
 
 function SiswaDetailContent() {
@@ -44,13 +59,13 @@ function SiswaDetailContent() {
   const [newPassword, setNewPassword] = useState("");
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
-  const [queueCount, setQueueCount] = useState(0);
+  const [queueItems, setQueueItems] = useState([]);
   const [statusMessage, setStatusMessage] = useState("Memuat halaman siswa...");
   const [loading, setLoading] = useState(false);
 
   async function loadSiswaData(showNotice = true) {
     setLoading(true);
-    setQueueCount(getQueue().length);
+    setQueueItems(getQueue());
     const errors = [];
     try {
       const results = await Promise.allSettled([
@@ -104,20 +119,16 @@ function SiswaDetailContent() {
       }
 
       if (showNotice) {
-        if (errors.length === 0) {
-          setStatusMessage(
-            "Halaman siswa tersinkron dengan Supabase & Local Storage."
-          );
-        } else {
-          setStatusMessage(
-            `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
-          );
-        }
+        setStatusMessage(
+          errors.length === 0
+            ? "Halaman siswa tersinkron dengan Supabase & Local Storage."
+            : `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
+        );
       }
     } catch (err) {
       setStatusMessage(err.message);
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -134,7 +145,7 @@ function SiswaDetailContent() {
     setStudents(getLocalRows(TABLES.students));
     setAssignments(getLocalRows(TABLES.assignments));
     setSubmissions(getLocalRows(TABLES.submissions));
-    setQueueCount(getQueue().length);
+    setQueueItems(getQueue());
 
     setDraftFullName(formatStudentLabel(nisParam));
     setDraftNis(nisParam);
@@ -143,12 +154,10 @@ function SiswaDetailContent() {
     loadSiswaData(true);
   }, [nisParam]);
 
-  const registeredStudent =
-    students.find(
-      (s) =>
-        String(s.nis || "").trim().toLowerCase() === nisParam.toLowerCase() ||
-        String(s.id || "").toLowerCase() === nisParam.toLowerCase()
-    ) || null;
+  const registeredStudent = useMemo(
+    () => findStudentByIdentifier(students, nisParam),
+    [students, nisParam]
+  );
 
   const student =
     registeredStudent ||
@@ -164,26 +173,47 @@ function SiswaDetailContent() {
 
   const studentClass = classes.find((c) => c.id === student?.class_id) || null;
 
-  const availableAssignments = assignments.filter((a) => {
-    if (!a.class_id) return true;
-    if (!student?.class_id) return true;
-    return a.class_id === student.class_id;
-  });
+  const availableAssignments = useMemo(() => {
+    return assignments.filter((a) => {
+      if (!a.class_id) return true;
+      if (!student?.class_id) return true;
+      return a.class_id === student.class_id;
+    });
+  }, [assignments, student]);
 
-  const mySubmissions = student
-    ? submissions.filter(
-        (sub) =>
-          sub.student_id === student.id ||
-          (student.nis && String(sub.student_id) === String(student.nis))
-      )
-    : [];
+  const mySubmissions = useMemo(() => {
+    if (!student) return [];
+    return submissions.filter((sub) => matchesStudentSubmission(sub, student));
+  }, [submissions, student]);
+
+  const stats = useMemo(() => {
+    const submittedIds = new Set(mySubmissions.map((s) => s.assignment_id));
+    const completedCount = availableAssignments.filter((a) =>
+      submittedIds.has(a.id)
+    ).length;
+    const gradedCount = mySubmissions.filter((s) => isSubmissionGraded(s)).length;
+    return {
+      totalAvailable: availableAssignments.length,
+      completedCount,
+      gradedCount,
+    };
+  }, [availableAssignments, mySubmissions]);
 
   async function handleRegisterStudentProfile(e) {
     e.preventDefault();
     if (!draftFullName.trim()) return;
+    const cleanNis = draftNis.trim() || nisParam || `NIS-${Date.now()}`;
+
+    const duplicate = findStudentByIdentifier(students, cleanNis);
+    if (duplicate) {
+      setStatusMessage(
+        `NIS "${cleanNis}" sudah terdaftar atas nama ${getStudentDisplayName(duplicate)}.`
+      );
+      return;
+    }
+
     setLoading(true);
     try {
-      const cleanNis = draftNis.trim() || nisParam || `NIS-${Date.now()}`;
       const created = await syncCreate(TABLES.students, {
         nis: cleanNis,
         full_name: draftFullName.trim(),
@@ -198,7 +228,7 @@ function SiswaDetailContent() {
       setStatusMessage(err.message);
       setStudents(getLocalRows(TABLES.students));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -260,7 +290,7 @@ function SiswaDetailContent() {
             body: JSON.stringify({
               teacherEmail: ownerTeacher.email,
               teacherName: ownerTeacher.full_name,
-              studentName: student.full_name,
+              studentName: getStudentDisplayName(student),
               studentNis: student.nis,
               assignmentTitle: targetAsg.title,
               notes: notes.trim(),
@@ -285,7 +315,7 @@ function SiswaDetailContent() {
       setStatusMessage(err.message);
       setSubmissions(getLocalRows(TABLES.submissions));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -308,7 +338,7 @@ function SiswaDetailContent() {
     } catch (err) {
       setStatusMessage(err.message);
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -317,7 +347,7 @@ function SiswaDetailContent() {
     setLoading(true);
     try {
       const res = await syncFlushQueue();
-      setQueueCount(res.remaining);
+      setQueueItems(getQueue());
       setStatusMessage(
         `Antrean diproses: ${res.flushed} tersinkron ke Supabase, sisa ${res.remaining} antrean.`
       );
@@ -327,6 +357,12 @@ function SiswaDetailContent() {
     } finally {
       setLoading(false);
     }
+  }
+
+  function handleClearQueue() {
+    clearQueue();
+    setQueueItems([]);
+    setStatusMessage("Antrean lokal berhasil dibersihkan.");
   }
 
   function getTeacherName(teacherId) {
@@ -356,6 +392,10 @@ function SiswaDetailContent() {
               ← Beranda
             </Link>
             <span>/</span>
+            <Link href="/siswa" className="hover:underline">
+              Portal Siswa
+            </Link>
+            <span>/</span>
             <Link href="/ruang-belajar" className="hover:underline">
               Ruang Pembelajaran
             </Link>
@@ -367,7 +407,7 @@ function SiswaDetailContent() {
 
           <h1 className="mt-1 text-2xl font-bold text-slate-900">
             {student
-              ? `Halaman Siswa — ${student.full_name}`
+              ? `Halaman Siswa — ${getStudentDisplayName(student)}`
               : `Halaman Siswa (${nisParam})`}
           </h1>
           <p className="mt-1 text-xs text-slate-600">
@@ -377,32 +417,39 @@ function SiswaDetailContent() {
             <code>/siswa/{nisParam}</code>
           </p>
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {queueCount > 0 && (
-            <button
-              type="button"
-              onClick={handleFlushQueue}
-              disabled={loading}
-              className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700"
-            >
-              Kirim Ulang Antrean ({queueCount})
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => loadSiswaData(true)}
-            disabled={loading}
-            className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            Sync Ulang
-          </button>
+      <section className="grid gap-3 sm:grid-cols-3">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Tugas Tersedia</p>
+          <p className="mt-1 text-2xl font-bold text-slate-900">
+            {stats.totalAvailable}
+          </p>
         </div>
-      </div>
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
+          <p className="text-xs font-semibold text-emerald-800">
+            Sudah Dikumpulkan
+          </p>
+          <p className="mt-1 text-2xl font-bold text-emerald-900">
+            {stats.completedCount}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Sudah Dinilai</p>
+          <p className="mt-1 text-2xl font-bold text-slate-900">
+            {stats.gradedCount}
+          </p>
+        </div>
+      </section>
 
-      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
-        <strong>Status:</strong> {statusMessage}
-      </div>
+      <SyncStatusBanner
+        statusMessage={statusMessage}
+        queueItems={queueItems}
+        loading={loading}
+        onSyncNow={() => loadSiswaData(true)}
+        onFlushQueue={handleFlushQueue}
+        onClearQueue={handleClearQueue}
+      />
 
       {!registeredStudent && nisParam && (
         <section className="rounded-2xl border border-amber-200 bg-white p-5 shadow-sm">
@@ -464,13 +511,15 @@ function SiswaDetailContent() {
 
         <div className="grid gap-4 md:grid-cols-2">
           {availableAssignments.map((asg) => {
-            const alreadyDone = mySubmissions.some(
+            const subForAsg = mySubmissions.find(
               (s) => s.assignment_id === asg.id
             );
+            const alreadyDone = Boolean(subForAsg);
+            const graded = isSubmissionGraded(subForAsg);
             return (
               <article
                 key={asg.id}
-                className="rounded-2xl border border-slate-200 bg-white p-5 space-y-2"
+                className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
@@ -478,12 +527,18 @@ function SiswaDetailContent() {
                   </span>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                      alreadyDone
+                      graded
+                        ? "bg-blue-100 text-blue-800"
+                        : alreadyDone
                         ? "bg-emerald-100 text-emerald-800"
                         : "bg-amber-100 text-amber-800"
                     }`}
                   >
-                    {alreadyDone ? "Sudah Dikirim" : "Belum Dikirim"}
+                    {graded
+                      ? `Dinilai: ${subForAsg.score}`
+                      : alreadyDone
+                      ? "Sudah Dikirim"
+                      : "Belum Dikirim"}
                   </span>
                 </div>
 
@@ -586,15 +641,13 @@ function SiswaDetailContent() {
                       {getAssignmentTitle(sub.assignment_id)}
                     </span>
                     <span className="rounded-full bg-slate-100 px-2.5 py-0.5">
-                      Nilai:{" "}
-                      {sub.score !== null && sub.score !== undefined
-                        ? sub.score
-                        : "-"}
+                      Nilai: {isSubmissionGraded(sub) ? sub.score : "-"}
                     </span>
                   </div>
                   <p className="mt-1 text-slate-500">
-                    Tertuju kepada: <strong>{getTargetLabel(asg?.class_id)}</strong>{" "}
-                    • Guru: {getTeacherName(asg?.teacher_id)}
+                    Tertuju kepada:{" "}
+                    <strong>{getTargetLabel(asg?.class_id)}</strong> - Guru:{" "}
+                    {getTeacherName(asg?.teacher_id)}
                   </p>
                   {sub.notes && (
                     <p className="mt-1 text-slate-700">Jawaban: {sub.notes}</p>
@@ -610,7 +663,7 @@ function SiswaDetailContent() {
                         }
                         target="_blank"
                         rel="noreferrer"
-                        className="font-semibold text-emerald-700 underline break-all"
+                        className="break-all font-semibold text-emerald-700 underline"
                       >
                         {sub.file_url}
                       </a>

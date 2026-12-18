@@ -8,6 +8,7 @@ import {
   TABLES,
 } from "@/lib/lmsSchema";
 import {
+  clearQueue,
   getLocalRows,
   getQueue,
   syncCreate,
@@ -18,6 +19,7 @@ import {
 } from "@/lib/syncStore";
 import { getActiveSession } from "@/lib/authSession";
 import { parseStudentFile, parseStudentText } from "@/lib/studentImporter";
+import SyncStatusBanner from "@/components/SyncStatusBanner";
 
 const TENDIK_STORE_KEY = TABLES.tendik || "tendik";
 const META_MARKERS = ["__YAKHA_META_V1__:", "YAKHA_META_V1__:"];
@@ -128,13 +130,13 @@ export default function AdminPage() {
   const [deleteRombelTarget, setDeleteRombelTarget] = useState("");
   const [deletingRombel, setDeletingRombel] = useState(false);
 
-  const [queueCount, setQueueCount] = useState(0);
+  const [queueItems, setQueueItems] = useState([]);
   const [statusMessage, setStatusMessage] = useState("Memuat data admin...");
   const [loading, setLoading] = useState(false);
 
   async function loadAll(showNotice = true) {
     setLoading(true);
-    setQueueCount(getQueue().length);
+    setQueueItems(getQueue());
     const localTendik = getLocalRows(TENDIK_STORE_KEY);
     const errors = [];
 
@@ -221,7 +223,7 @@ export default function AdminPage() {
       setTendikList(localTendik);
       setStatusMessage(err.message);
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -237,7 +239,7 @@ export default function AdminPage() {
       (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
     );
     if (cachedCfg) setSchoolForm(sanitizeSchoolForm(cachedCfg));
-    setQueueCount(getQueue().length);
+    setQueueItems(getQueue());
     loadAll(true);
   }, []);
 
@@ -269,7 +271,7 @@ export default function AdminPage() {
     } catch (err) {
       setStatusMessage(err.message);
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -294,7 +296,7 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setClasses(getLocalRows(TABLES.classes));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -313,7 +315,7 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setClasses(getLocalRows(TABLES.classes));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -339,7 +341,7 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setTeachers(getLocalRows(TABLES.teachers));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -354,7 +356,7 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setTeachers(getLocalRows(TABLES.teachers));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -385,7 +387,7 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setTendikList(getLocalRows(TENDIK_STORE_KEY));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -400,18 +402,30 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setTendikList(getLocalRows(TENDIK_STORE_KEY));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
 
   async function handleAddStudent(e) {
     e.preventDefault();
-    if (!studentForm.nis.trim() || !studentForm.full_name.trim()) return;
+    const cleanNis = studentForm.nis.trim();
+    if (!cleanNis || !studentForm.full_name.trim()) return;
+
+    const alreadyExists = students.some(
+      (s) => String(s.nis || "").trim().toLowerCase() === cleanNis.toLowerCase()
+    );
+    if (alreadyExists) {
+      setStatusMessage(
+        `Siswa dengan NIS "${cleanNis}" sudah terdaftar (dilewati agar tidak duplikat).`
+      );
+      return;
+    }
+
     setLoading(true);
     try {
       const created = await syncCreate(TABLES.students, {
-        nis: studentForm.nis.trim(),
+        nis: cleanNis,
         full_name: studentForm.full_name.trim(),
         class_id: studentForm.class_id || null,
         password: studentForm.password.trim() || "siswa123",
@@ -426,7 +440,7 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setStudents(getLocalRows(TABLES.students));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -441,7 +455,7 @@ export default function AdminPage() {
       setStatusMessage(err.message);
       setStudents(getLocalRows(TABLES.students));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -487,7 +501,7 @@ export default function AdminPage() {
     }
 
     setStudents(getLocalRows(TABLES.students));
-    setQueueCount(getQueue().length);
+    setQueueItems(getQueue());
     setDeletingRombel(false);
     setStatusMessage(
       `Hapus rombel ${label} selesai: ${deletedCount} siswa dihapus${
@@ -538,19 +552,32 @@ export default function AdminPage() {
       return;
     }
     setImporting(true);
+    const existingNisSet = new Set(
+      students
+        .map((s) => String(s.nis || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
     let successCount = 0;
+    let skippedCount = 0;
     let failCount = 0;
 
     for (const item of importResult.rows) {
+      const cleanNis = String(item.nis || "").trim();
+      const nisKey = cleanNis.toLowerCase();
+      if (nisKey && existingNisSet.has(nisKey)) {
+        skippedCount += 1;
+        continue;
+      }
       const targetClassId = item.class_id || importClassId || null;
       try {
         const created = await syncCreate(TABLES.students, {
-          nis: item.nis,
+          nis: cleanNis,
           full_name: item.full_name,
           class_id: targetClassId,
           password: item.password || "siswa123",
         });
         setStudents((prev) => [created, ...prev]);
+        if (nisKey) existingNisSet.add(nisKey);
         successCount += 1;
       } catch {
         failCount += 1;
@@ -558,11 +585,13 @@ export default function AdminPage() {
     }
 
     setImporting(false);
-    setQueueCount(getQueue().length);
+    setQueueItems(getQueue());
     setImportResult(null);
     setPasteText("");
     setStatusMessage(
-      `Impor selesai: ${successCount} siswa diproses${
+      `Impor selesai: ${successCount} siswa ditambahkan${
+        skippedCount > 0 ? `, ${skippedCount} dilewati (NIS sudah ada)` : ""
+      }${
         failCount > 0
           ? `, ${failCount} masuk antrean sinkronisasi`
           : " ke Supabase & Local Storage"
@@ -585,7 +614,7 @@ export default function AdminPage() {
     } catch (err) {
       setStatusMessage(err.message);
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -599,7 +628,7 @@ export default function AdminPage() {
     } catch (err) {
       setStatusMessage(err.message);
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -608,7 +637,7 @@ export default function AdminPage() {
     setLoading(true);
     try {
       const res = await syncFlushQueue();
-      setQueueCount(res.remaining);
+      setQueueItems(getQueue());
       setStatusMessage(
         `Antrean diproses: ${res.flushed} tersinkron ke Supabase, sisa ${res.remaining} antrean.`
       );
@@ -618,6 +647,12 @@ export default function AdminPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  function handleClearQueue() {
+    clearQueue();
+    setQueueItems([]);
+    setStatusMessage("Antrean lokal berhasil dibersihkan.");
   }
 
   function getClassName(classId) {
@@ -662,45 +697,47 @@ export default function AdminPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {queueCount > 0 && (
-            <button
-              type="button"
-              onClick={handleFlushQueue}
-              disabled={loading}
-              className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700"
-            >
-              Kirim Ulang Antrean ({queueCount})
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => loadAll(true)}
-            disabled={loading}
-            className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          <Link
+            href="/guru"
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
           >
-            Sync Ulang
-          </button>
+            Ruang Guru
+          </Link>
+          <Link
+            href="/siswa"
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            Portal Siswa
+          </Link>
         </div>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
-        <strong>Status:</strong> {statusMessage}
-        {session?.role && (
-          <span className="ml-2 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-800">
+      <SyncStatusBanner
+        statusMessage={statusMessage}
+        queueItems={queueItems}
+        loading={loading}
+        onSyncNow={() => loadAll(true)}
+        onFlushQueue={handleFlushQueue}
+        onClearQueue={handleClearQueue}
+      />
+
+      {session?.role && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-bold text-slate-800">
             Peran aktif: {session.role}
           </span>
-        )}
-        {!canManageAdmin && (
-          <span className="ml-2 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
-            Mode lihat saja (bukan sesi admin/staf)
-          </span>
-        )}
-      </div>
+          {!canManageAdmin && (
+            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-bold text-amber-900">
+              Mode lihat saja (bukan sesi admin/staf)
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 1. PENGATURAN TEMA, KONSEP, VISI & AKUN ADMIN */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
         <h2 className="text-lg font-bold text-slate-900">
-          1. Pengaturan Tema, Konsep, Visi & Akun Admin
+          1. Pengaturan Tema, Konsep, Visi &amp; Akun Admin
         </h2>
         <form
           onSubmit={handleSaveSchool}
@@ -859,7 +896,7 @@ export default function AdminPage() {
             onClick={handlePreviewText}
             className="mt-2 rounded-lg bg-slate-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
           >
-            Filter & Pratinjau Teks
+            Filter &amp; Pratinjau Teks
           </button>
         </div>
 
@@ -920,9 +957,7 @@ export default function AdminPage() {
       {/* 3. DATA KELAS & GURU (GMAIL) */}
       <section className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <h2 className="text-lg font-bold text-slate-900">
-            3. Rombel / Kelas
-          </h2>
+          <h2 className="text-lg font-bold text-slate-900">3. Rombel / Kelas</h2>
           {canManageAdmin && (
             <form
               onSubmit={handleAddClass}
@@ -993,7 +1028,7 @@ export default function AdminPage() {
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5">
           <h2 className="text-lg font-bold text-slate-900">
-            4. Akun & Profil Guru (Username Gmail)
+            4. Akun &amp; Profil Guru (Username Gmail)
           </h2>
           {canManageAdmin && (
             <form
@@ -1093,7 +1128,7 @@ export default function AdminPage() {
       <section className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-5">
           <h2 className="text-lg font-bold text-slate-900">
-            5. Siswa Satuan & Daftar Siswa
+            5. Siswa Satuan &amp; Daftar Siswa
           </h2>
 
           {canManageAdmin && (
@@ -1295,8 +1330,8 @@ export default function AdminPage() {
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-slate-900">
-            7. Tendik / Staf Pengelola & Halaman Pribadi ({filteredTendik.length}
-            /{tendikList.length})
+            7. Tendik / Staf Pengelola &amp; Halaman Pribadi (
+            {filteredTendik.length}/{tendikList.length})
           </h2>
           <div className="flex flex-wrap items-center gap-3">
             <input
@@ -1380,7 +1415,7 @@ export default function AdminPage() {
               disabled={loading}
               className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 sm:col-span-2 lg:col-span-3"
             >
-              + Tambah Tendik / Staf & Buat Halaman Pribadi
+              + Tambah Tendik / Staf &amp; Buat Halaman Pribadi
             </button>
           </form>
         )}

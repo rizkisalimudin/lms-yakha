@@ -12,7 +12,12 @@ import {
   syncPull,
   syncUpdate,
 } from "@/lib/syncStore";
+import { getStudentDisplayName } from "@/lib/studentIdentity";
 import SyncStatusBanner from "@/components/SyncStatusBanner";
+
+function isSubmissionGraded(sub) {
+  return sub?.score !== null && sub?.score !== undefined && String(sub.score).trim() !== "";
+}
 
 export default function GuruWorkspacePage() {
   const [school, setSchool] = useState(DEFAULT_SCHOOL_SETTINGS);
@@ -24,6 +29,7 @@ export default function GuruWorkspacePage() {
 
   const [selectedTeacherId, setSelectedTeacherId] = useState("");
   const [selectedClassFilter, setSelectedClassFilter] = useState("ALL");
+  const [gradeStatusFilter, setGradeStatusFilter] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
   // Form buat tugas baru
@@ -114,10 +120,7 @@ export default function GuruWorkspacePage() {
         for (const sub of loadedSubmissions) {
           if (!next[sub.id]) {
             next[sub.id] = {
-              score:
-                sub.score !== null && sub.score !== undefined
-                  ? String(sub.score)
-                  : "",
+              score: isSubmissionGraded(sub) ? String(sub.score) : "",
               feedback: sub.feedback || "",
             };
           }
@@ -168,8 +171,7 @@ export default function GuruWorkspacePage() {
     const initialDrafts = {};
     for (const sub of cachedSubmissions) {
       initialDrafts[sub.id] = {
-        score:
-          sub.score !== null && sub.score !== undefined ? String(sub.score) : "",
+        score: isSubmissionGraded(sub) ? String(sub.score) : "",
         feedback: sub.feedback || "",
       };
     }
@@ -179,7 +181,8 @@ export default function GuruWorkspacePage() {
   }, []);
 
   const activeTeacher = useMemo(
-    () => teachers.find((t) => String(t.id) === String(selectedTeacherId)) || null,
+    () =>
+      teachers.find((t) => String(t.id) === String(selectedTeacherId)) || null,
     [teachers, selectedTeacherId]
   );
 
@@ -188,6 +191,18 @@ export default function GuruWorkspacePage() {
       setSubject(activeTeacher.subject);
     }
   }, [activeTeacher, subject]);
+
+  const stats = useMemo(() => {
+    const totalSubmissions = submissions.length;
+    const gradedCount = submissions.filter((s) => isSubmissionGraded(s)).length;
+    const ungradedCount = totalSubmissions - gradedCount;
+    return {
+      totalAssignments: assignments.length,
+      totalSubmissions,
+      ungradedCount,
+      gradedCount,
+    };
+  }, [assignments, submissions]);
 
   const filteredAssignments = useMemo(() => {
     return assignments.filter((asg) => {
@@ -211,7 +226,13 @@ export default function GuruWorkspacePage() {
 
   const filteredSubmissions = useMemo(() => {
     return submissions.filter((sub) => {
-      const asg = assignments.find((a) => String(a.id) === String(sub.assignment_id));
+      const graded = isSubmissionGraded(sub);
+      if (gradeStatusFilter === "UNGRADED" && graded) return false;
+      if (gradeStatusFilter === "GRADED" && !graded) return false;
+
+      const asg = assignments.find(
+        (a) => String(a.id) === String(sub.assignment_id)
+      );
       const std = students.find(
         (s) =>
           String(s.id) === String(sub.student_id) ||
@@ -228,7 +249,7 @@ export default function GuruWorkspacePage() {
 
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase().trim();
-      const studentName = std?.full_name || std?.name || String(sub.student_id || "");
+      const studentName = getStudentDisplayName(std, String(sub.student_id || ""));
       const studentNis = std?.nis || "";
       const asgTitle = asg?.title || "";
 
@@ -239,7 +260,14 @@ export default function GuruWorkspacePage() {
         String(sub.notes || "").toLowerCase().includes(q)
       );
     });
-  }, [submissions, assignments, students, selectedClassFilter, searchQuery]);
+  }, [
+    submissions,
+    assignments,
+    students,
+    selectedClassFilter,
+    gradeStatusFilter,
+    searchQuery,
+  ]);
 
   async function handleCreateAssignment(e) {
     e.preventDefault();
@@ -285,7 +313,11 @@ export default function GuruWorkspacePage() {
     const draft = gradeDrafts[subId] || { score: "", feedback: "" };
     const trimmedScore = String(draft.score ?? "").trim();
     const parsedScore =
-      trimmedScore === "" ? null : Number.isNaN(Number(trimmedScore)) ? trimmedScore : Number(trimmedScore);
+      trimmedScore === ""
+        ? null
+        : Number.isNaN(Number(trimmedScore))
+        ? trimmedScore
+        : Number(trimmedScore);
 
     setLoading(true);
     try {
@@ -340,14 +372,16 @@ export default function GuruWorkspacePage() {
         (s.nis && String(s.nis) === String(studentId))
     );
     return {
-      name: found?.full_name || found?.name || String(studentId || "Siswa"),
+      name: getStudentDisplayName(found, String(studentId || "Siswa")),
       nis: found?.nis || "-",
       className: found?.class_id ? getClassName(found.class_id) : "-",
     };
   }
 
   function getAssignmentTitle(asgId) {
-    return assignments.find((a) => String(a.id) === String(asgId))?.title || "Tugas";
+    return (
+      assignments.find((a) => String(a.id) === String(asgId))?.title || "Tugas"
+    );
   }
 
   return (
@@ -401,6 +435,33 @@ export default function GuruWorkspacePage() {
         </div>
       </div>
 
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Total Tugas</p>
+          <p className="mt-1 text-2xl font-bold text-slate-900">
+            {stats.totalAssignments}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Kiriman Masuk</p>
+          <p className="mt-1 text-2xl font-bold text-slate-900">
+            {stats.totalSubmissions}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
+          <p className="text-xs font-semibold text-amber-800">Belum Dinilai</p>
+          <p className="mt-1 text-2xl font-bold text-amber-900">
+            {stats.ungradedCount}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
+          <p className="text-xs font-semibold text-emerald-800">Sudah Dinilai</p>
+          <p className="mt-1 text-2xl font-bold text-emerald-900">
+            {stats.gradedCount}
+          </p>
+        </div>
+      </section>
+
       <SyncStatusBanner
         statusMessage={statusMessage}
         queueItems={queueItems}
@@ -410,7 +471,7 @@ export default function GuruWorkspacePage() {
         onClearQueue={handleClearQueue}
       />
 
-      <section className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-3">
+      <section className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-4">
         <div className="sm:col-span-2">
           <label className="block text-xs font-bold text-slate-700">
             Cari Siswa / NIS / Judul Tugas
@@ -438,6 +499,20 @@ export default function GuruWorkspacePage() {
                 Kelas {c.name}
               </option>
             ))}
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs font-bold text-slate-700">
+            Status Penilaian
+          </label>
+          <select
+            value={gradeStatusFilter}
+            onChange={(e) => setGradeStatusFilter(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+          >
+            <option value="ALL">Semua Kiriman</option>
+            <option value="UNGRADED">Belum Dinilai</option>
+            <option value="GRADED">Sudah Dinilai</option>
           </select>
         </div>
       </section>
@@ -527,10 +602,7 @@ export default function GuruWorkspacePage() {
             {filteredSubmissions.map((sub) => {
               const stdInfo = getStudentInfo(sub.student_id);
               const draft = gradeDrafts[sub.id] || {
-                score:
-                  sub.score !== null && sub.score !== undefined
-                    ? String(sub.score)
-                    : "",
+                score: isSubmissionGraded(sub) ? String(sub.score) : "",
                 feedback: sub.feedback || "",
               };
 
@@ -548,14 +620,19 @@ export default function GuruWorkspacePage() {
                         </span>
                       </p>
                       <p className="text-slate-600">
-                        Tugas: <strong>{getAssignmentTitle(sub.assignment_id)}</strong>
+                        Tugas:{" "}
+                        <strong>{getAssignmentTitle(sub.assignment_id)}</strong>
                       </p>
                     </div>
-                    <span className="rounded-full bg-emerald-50 px-3 py-1 font-bold text-emerald-800">
+                    <span
+                      className={`rounded-full px-3 py-1 font-bold ${
+                        isSubmissionGraded(sub)
+                          ? "bg-emerald-50 text-emerald-800"
+                          : "bg-amber-50 text-amber-800"
+                      }`}
+                    >
                       Nilai saat ini:{" "}
-                      {sub.score !== null && sub.score !== undefined
-                        ? sub.score
-                        : "-"}
+                      {isSubmissionGraded(sub) ? sub.score : "Belum dinilai"}
                     </span>
                   </div>
 
