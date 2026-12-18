@@ -15,19 +15,27 @@ function SiswaProfilContent() {
   const [assignments, setAssignments] = useState([]);
 
   useEffect(() => {
-    setStudents(getLocalRows(TABLES.students));
-    setClasses(getLocalRows(TABLES.classes));
-    setAssignments(getLocalRows(TABLES.assignments));
-
-    Promise.allSettled([
-      syncPull(TABLES.students, "created_at", false),
-      syncPull(TABLES.classes, "created_at", false),
-      syncPull(TABLES.assignments, "created_at", false),
-    ]).then(([stdRes, clsRes, asgRes]) => {
-      if (stdRes.status === "fulfilled") setStudents(stdRes.value || []);
-      if (clsRes.status === "fulfilled") setClasses(clsRes.value || []);
-      if (asgRes.status === "fulfilled") setAssignments(asgRes.value || []);
-    });
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          setStudents(getLocalRows(TABLES.students));
+          setClasses(getLocalRows(TABLES.classes));
+          setAssignments(getLocalRows(TABLES.assignments));
+      
+          Promise.allSettled([
+            syncPull(TABLES.students, "created_at", false),
+            syncPull(TABLES.classes, "created_at", false),
+            syncPull(TABLES.assignments, "created_at", false),
+          ]).then(([stdRes, clsRes, asgRes]) => {
+            if (stdRes.status === "fulfilled") setStudents(stdRes.value || []);
+            if (clsRes.status === "fulfilled") setClasses(clsRes.value || []);
+            if (asgRes.status === "fulfilled") setAssignments(asgRes.value || []);
+          });
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   const student = students.find(

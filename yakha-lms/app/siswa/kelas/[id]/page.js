@@ -109,19 +109,27 @@ function SiswaKelasContent() {
   );
 
   useEffect(() => {
-    const cachedClasses = getLocalRows(TABLES.classes);
-    const cachedStudents = getLocalRows(TABLES.students).filter(
-      (s) => s.class_id === classId
-    );
-    const cachedAssignments = getLocalRows(TABLES.assignments).filter(
-      (a) => a.class_id === classId
-    );
-    setClassItem(cachedClasses.find((c) => c.id === classId) || null);
-    setStudents(cachedStudents);
-    setAssignments(cachedAssignments);
-    setSubmissions(getLocalRows(TABLES.submissions));
-    setQueueItems(getQueue());
-    loadKelasData(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          const cachedClasses = getLocalRows(TABLES.classes);
+          const cachedStudents = getLocalRows(TABLES.students).filter(
+            (s) => s.class_id === classId
+          );
+          const cachedAssignments = getLocalRows(TABLES.assignments).filter(
+            (a) => a.class_id === classId
+          );
+          setClassItem(cachedClasses.find((c) => c.id === classId) || null);
+          setStudents(cachedStudents);
+          setAssignments(cachedAssignments);
+          setSubmissions(getLocalRows(TABLES.submissions));
+          setQueueItems(getQueue());
+          loadKelasData(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [classId, loadKelasData]);
 
   async function handlePhotoUpload(e) {

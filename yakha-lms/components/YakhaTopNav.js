@@ -26,45 +26,73 @@ function YakhaTopNavContent({ school = DEFAULT_SCHOOL_SETTINGS }) {
   const [logoError, setLogoError] = useState(false);
 
   useEffect(() => {
-    setSchoolInfo((prev) => ({
-      ...prev,
-      ...school,
-      theme_primary: school?.theme_primary || prev.theme_primary || "#0b2545",
-    }));
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      setSchoolInfo((prev) => ({
+        ...prev,
+        ...school,
+        theme_primary: school?.theme_primary || prev.theme_primary || "#0b2545",
+      }));
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [school]);
 
   useEffect(() => {
-    setSession(getActiveSession({ touchActivity: true }));
-    setOpenMenu(null);
-    setMobileMenuOpen(false);
-    setMobileSubmenu(null);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      setSession(getActiveSession({ touchActivity: true }));
+      setOpenMenu(null);
+      setMobileMenuOpen(false);
+      setMobileSubmenu(null);
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [pathname]);
 
   useEffect(() => {
-    const cached = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cached) {
-      setSchoolInfo((prev) => ({
-        ...prev,
-        ...cached,
-        theme_primary: cached.theme_primary || prev.theme_primary || "#0b2545",
-      }));
-    }
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      const cached = getLocalRows(TABLES.schoolSettings).find(
+        (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+      );
+      if (cached) {
+        setSchoolInfo((prev) => ({
+          ...prev,
+          ...cached,
+          theme_primary: cached.theme_primary || prev.theme_primary || "#0b2545",
+        }));
+      }
 
-    syncPull(TABLES.schoolSettings, null, false)
-      .then((rows) => {
-        const cfg =
-          rows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || rows[0];
-        if (cfg) {
-          setSchoolInfo((prev) => ({
-            ...prev,
-            ...cfg,
-            theme_primary: cfg.theme_primary || prev.theme_primary || "#0b2545",
-          }));
-        }
-      })
-      .catch(() => {});
+      syncPull(TABLES.schoolSettings, null, false)
+        .then((rows) => {
+          if (!active) return;
+          const cfg =
+            rows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || rows[0];
+          if (cfg) {
+            setSchoolInfo((prev) => ({
+              ...prev,
+              ...cfg,
+              theme_primary: cfg.theme_primary || prev.theme_primary || "#0b2545",
+            }));
+          }
+        })
+        .catch(() => {});
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {

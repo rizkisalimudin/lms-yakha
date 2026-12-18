@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "@/lib/lmsSchema";
@@ -96,7 +96,7 @@ export default function LoginPage() {
 
   const isLoggedIn = Boolean(activeSession && activeSession.role);
 
-  async function loadAuthSources(showNotice = false) {
+  const loadAuthSources = useCallback(async (showNotice = false) => {
     setLoading(true);
     setQueueItems(getQueue());
     const errors = [];
@@ -142,31 +142,40 @@ export default function LoginPage() {
       setQueueItems(getQueue());
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    const savedSession = readStoredSession();
-    setActiveSession(savedSession);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      const savedSession = readStoredSession();
+      setActiveSession(savedSession);
 
-    if (savedSession?.role) {
-      setRole(savedSession.role);
-      setStatusMessage(
-        `Sudah masuk sebagai ${savedSession.role.toUpperCase()} (${
-          savedSession.displayName || savedSession.identifier || "-"
-        }).`
+      if (savedSession?.role) {
+        setRole(savedSession.role);
+        setStatusMessage(
+          `Sudah masuk sebagai ${savedSession.role.toUpperCase()} (${
+            savedSession.displayName || savedSession.identifier || "-"
+          }).`
+        );
+      }
+
+      const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+        (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
       );
-    }
+      if (cachedCfg) setSchool(sanitizeSchoolConfig(cachedCfg));
 
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) setSchool(sanitizeSchoolConfig(cachedCfg));
+      setTeachers(getLocalRows(TABLES.teachers));
+      setStudents(getLocalRows(TABLES.students));
+      setQueueItems(getQueue());
+      void loadAuthSources(false);
+    }, 0);
 
-    setTeachers(getLocalRows(TABLES.teachers));
-    setStudents(getLocalRows(TABLES.students));
-    setQueueItems(getQueue());
-    loadAuthSources(false);
-  }, []);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [loadAuthSources]);
 
   function saveSession(sessionPayload) {
     const fullSession = {
@@ -197,9 +206,7 @@ export default function LoginPage() {
         // Abaikan jika gagal menghapus sesi lokal
       }
     }
-    setStatusMessage(
-      "Sudah keluar dari akun. Status saat ini: BELUM MASUK."
-    );
+    setStatusMessage("Sudah keluar dari akun. Status saat ini: BELUM MASUK.");
   }
 
   function handleAdminLogin(e) {
@@ -379,7 +386,6 @@ export default function LoginPage() {
         </span>
       </div>
 
-      {/* PANEL STATUS SESI AKUN SELALU TERLIHAT */}
       {isLoggedIn ? (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-emerald-300 bg-emerald-50 p-5 shadow-sm">
           <div className="space-y-1">
@@ -459,12 +465,17 @@ export default function LoginPage() {
         {isLoggedIn && (
           <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900">
             Form login ke akun lain dikunci karena Anda sudah masuk sebagai{" "}
-            <strong>{activeSession.displayName || activeSession.identifier}</strong>.
-            Klik <strong>Keluar Akun</strong> di atas untuk berganti akun.
+            <strong>
+              {activeSession.displayName || activeSession.identifier}
+            </strong>
+            . Klik <strong>Keluar Akun</strong> di atas untuk berganti akun.
           </p>
         )}
 
-        <fieldset disabled={isLoggedIn} className="space-y-5 disabled:cursor-not-allowed">
+        <fieldset
+          disabled={isLoggedIn}
+          className="space-y-5 disabled:cursor-not-allowed"
+        >
           <div className="flex flex-wrap gap-2 border-b border-slate-100 pb-4">
             <button
               type="button"

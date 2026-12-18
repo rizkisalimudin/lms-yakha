@@ -11,22 +11,33 @@ export default function YakhaBackdrop() {
   const [logoBroken, setLogoBroken] = useState(false);
 
   useEffect(() => {
-    const cached = getLocalRows(TABLES.schoolSettings);
-    const found =
-      cached.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cached[0];
-    if (found?.theme_primary) {
-      setBgColor(found.theme_primary);
-    }
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
 
-    syncPull(TABLES.schoolSettings, null, false)
-      .then((rows) => {
-        const s =
-          rows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || rows[0];
-        if (s?.theme_primary) {
-          setBgColor(s.theme_primary);
-        }
-      })
-      .catch(() => {});
+      const cached = getLocalRows(TABLES.schoolSettings);
+      const found =
+        cached.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cached[0];
+      if (found?.theme_primary) {
+        setBgColor(found.theme_primary);
+      }
+
+      syncPull(TABLES.schoolSettings, null, false)
+        .then((rows) => {
+          if (!active || !Array.isArray(rows)) return;
+          const s =
+            rows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || rows[0];
+          if (s?.theme_primary) {
+            setBgColor(s.theme_primary);
+          }
+        })
+        .catch(() => {});
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   return (

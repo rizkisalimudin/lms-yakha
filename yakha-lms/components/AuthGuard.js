@@ -5,13 +5,28 @@ import Link from "next/link";
 import { getActiveSession } from "@/lib/authSession";
 
 export default function AuthGuard({ allowedRoles = [], children }) {
-  const [session, setSession] = useState(null);
-  const [checked, setChecked] = useState(false);
+  const [authState, setAuthState] = useState({
+    checked: false,
+    session: null,
+  });
 
   useEffect(() => {
-    setSession(getActiveSession({ touchActivity: true }));
-    setChecked(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      setAuthState({
+        checked: true,
+        session: getActiveSession({ touchActivity: true }),
+      });
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
+
+  const { checked, session } = authState;
 
   if (!checked || !Array.isArray(allowedRoles) || allowedRoles.length === 0) {
     return children;
@@ -20,10 +35,12 @@ export default function AuthGuard({ allowedRoles = [], children }) {
   if (!session) {
     return (
       <div className="mx-auto my-10 max-w-lg rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">
-        <h2 className="text-lg font-bold text-slate-900">Sesi Berakhir / Memerlukan Login</h2>
+        <h2 className="text-lg font-bold text-slate-900">
+          Sesi Berakhir / Memerlukan Login
+        </h2>
         <p className="mt-1 text-xs text-slate-600">
-          Jika tidak dibuka selama 10 menit, sesi otomatis berakhir. Silakan masukkan username dan
-          password ulang.
+          Jika tidak dibuka selama 10 menit, sesi otomatis berakhir. Silakan
+          masukkan username dan password ulang.
         </p>
         <Link
           href="/login?reason=timeout"
@@ -40,8 +57,8 @@ export default function AuthGuard({ allowedRoles = [], children }) {
       <div className="mx-auto my-10 max-w-lg rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center">
         <h2 className="text-lg font-bold text-rose-900">Peran Tidak Sesuai</h2>
         <p className="mt-1 text-xs text-rose-700">
-          Anda masuk sebagai <strong>{session.role}</strong>. Halaman ini khusus untuk{" "}
-          <strong>{allowedRoles.join(" / ")}</strong>.
+          Anda masuk sebagai <strong>{session.role}</strong>. Halaman ini
+          khusus untuk <strong>{allowedRoles.join(" / ")}</strong>.
         </p>
         <div className="mt-4 flex justify-center gap-3">
           <Link

@@ -67,20 +67,28 @@ export default function ProgramSekolahPage() {
   }
 
   useEffect(() => {
-    setSession(getActiveSession({ touchActivity: true }));
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) {
-      setSchool({
-        ...DEFAULT_SCHOOL_SETTINGS,
-        theme_primary: "#0b2545",
-        ...cachedCfg,
-      });
-    }
-    setPrograms(getLocalRows(TABLES.schoolPrograms));
-    setQueueCount(getQueue().length);
-    loadPrograms(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          setSession(getActiveSession({ touchActivity: true }));
+          const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+            (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+          );
+          if (cachedCfg) {
+            setSchool({
+              ...DEFAULT_SCHOOL_SETTINGS,
+              theme_primary: "#0b2545",
+              ...cachedCfg,
+            });
+          }
+          setPrograms(getLocalRows(TABLES.schoolPrograms));
+          setQueueCount(getQueue().length);
+          loadPrograms(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   async function handleCreateProgram(e) {

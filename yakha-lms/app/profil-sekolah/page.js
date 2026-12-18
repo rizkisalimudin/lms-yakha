@@ -85,18 +85,26 @@ export default function ProfilSekolahPage() {
   }
 
   useEffect(() => {
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
-    setTeachers(getLocalRows(TABLES.teachers));
-    setStaffList(getLocalRows(TABLES.staff));
-    setStudents(getLocalRows(TABLES.students));
-    setClasses(getLocalRows(TABLES.classes));
-    setExtras(getLocalRows(TABLES.extracurriculars));
-    setPrograms(getLocalRows(TABLES.schoolPrograms));
-    setQueueCount(getQueue().length);
-    loadProfilData(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+            (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+          );
+          if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
+          setTeachers(getLocalRows(TABLES.teachers));
+          setStaffList(getLocalRows(TABLES.staff));
+          setStudents(getLocalRows(TABLES.students));
+          setClasses(getLocalRows(TABLES.classes));
+          setExtras(getLocalRows(TABLES.extracurriculars));
+          setPrograms(getLocalRows(TABLES.schoolPrograms));
+          setQueueCount(getQueue().length);
+          loadProfilData(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   async function handleAddStaff(e) {

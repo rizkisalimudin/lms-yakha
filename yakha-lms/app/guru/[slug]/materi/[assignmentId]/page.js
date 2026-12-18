@@ -58,13 +58,21 @@ function MateriRekapContent() {
   }
 
   useEffect(() => {
-    setClasses(getLocalRows(TABLES.classes));
-    setTeachers(getLocalRows(TABLES.teachers));
-    setStudents(getLocalRows(TABLES.students));
-    setAssignments(getLocalRows(TABLES.assignments));
-    setSubmissions(getLocalRows(TABLES.submissions));
-    setQueueCount(getQueue().length);
-    loadRekap(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          setClasses(getLocalRows(TABLES.classes));
+          setTeachers(getLocalRows(TABLES.teachers));
+          setStudents(getLocalRows(TABLES.students));
+          setAssignments(getLocalRows(TABLES.assignments));
+          setSubmissions(getLocalRows(TABLES.submissions));
+          setQueueCount(getQueue().length);
+          loadRekap(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [assignmentId]);
 
   const assignment = assignments.find((a) => String(a.id) === assignmentId) || null;

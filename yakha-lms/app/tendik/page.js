@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "@/lib/lmsSchema";
 import {
@@ -52,7 +52,7 @@ export default function TendikPage() {
   );
   const [loading, setLoading] = useState(false);
 
-  async function loadTendikData(showNotice = true) {
+  const loadTendikData = useCallback(async (showNotice = true) => {
     setLoading(true);
     setQueueCount(getQueue().length);
     try {
@@ -87,24 +87,33 @@ export default function TendikPage() {
       setQueueCount(getQueue().length);
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    setSession(getActiveSession({ touchActivity: true }));
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) {
-      setSchool({
-        ...DEFAULT_SCHOOL_SETTINGS,
-        theme_primary: "#0b2545",
-        ...cachedCfg,
-      });
-    }
-    setTendikList(getLocalRows(TENDIK_STORE_KEY));
-    setQueueCount(getQueue().length);
-    loadTendikData(true);
-  }, []);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      setSession(getActiveSession({ touchActivity: true }));
+      const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+        (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+      );
+      if (cachedCfg) {
+        setSchool({
+          ...DEFAULT_SCHOOL_SETTINGS,
+          theme_primary: "#0b2545",
+          ...cachedCfg,
+        });
+      }
+      setTendikList(getLocalRows(TENDIK_STORE_KEY));
+      setQueueCount(getQueue().length);
+      void loadTendikData(true);
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [loadTendikData]);
 
   async function handleCreateTendik(e) {
     e.preventDefault();

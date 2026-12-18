@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "@/lib/lmsSchema";
@@ -34,7 +34,7 @@ export default function SiswaIndexPage() {
   const [statusMessage, setStatusMessage] = useState("Memuat daftar kelas...");
   const [loading, setLoading] = useState(false);
 
-  async function loadSiswaIndex(showNotice = true) {
+  const loadSiswaIndex = useCallback(async (showNotice = true) => {
     setLoading(true);
     setQueueItems(getQueue());
     const errors = [];
@@ -87,24 +87,34 @@ export default function SiswaIndexPage() {
       setQueueItems(getQueue());
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
-
-    setClasses(getLocalRows(TABLES.classes));
-    setStudents(getLocalRows(TABLES.students));
-    setAssignments(getLocalRows(TABLES.assignments));
-    setQueueItems(getQueue());
-    loadSiswaIndex(true);
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+        (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+      );
+      if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
+
+      setClasses(getLocalRows(TABLES.classes));
+      setStudents(getLocalRows(TABLES.students));
+      setAssignments(getLocalRows(TABLES.assignments));
+      setQueueItems(getQueue());
+      void loadSiswaIndex(true);
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [loadSiswaIndex]);
+
   function countStudentsInClass(classId) {
-    return students.filter((s) => String(s.class_id || "") === String(classId))
-      .length;
+    return students.filter(
+      (s) => String(s.class_id || "") === String(classId)
+    ).length;
   }
 
   function countAssignmentsInClass(classId) {

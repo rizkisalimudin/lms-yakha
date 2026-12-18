@@ -56,14 +56,22 @@ export default function InformasiPage() {
   }
 
   useEffect(() => {
-    setSession(getActiveSession());
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
-    setAnnouncements(getLocalRows(TABLES.announcements));
-    setQueueCount(getQueue().length);
-    loadInformasi(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          setSession(getActiveSession());
+          const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+            (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+          );
+          if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
+          setAnnouncements(getLocalRows(TABLES.announcements));
+          setQueueCount(getQueue().length);
+          loadInformasi(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   async function handleSubmit(e) {

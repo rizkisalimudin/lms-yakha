@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import AuthGate from "@/components/AuthGate";
 import {
@@ -212,7 +212,7 @@ export default function HomePage() {
   const [savingAdmin, setSavingAdmin] = useState(false);
   const [adminNotice, setAdminNotice] = useState("");
 
-  function applyParsedSchool(rawRow, syncForms = false) {
+  const applyParsedSchool = useCallback((rawRow, syncForms = false) => {
     const parsed = parseSchoolData(rawRow);
     setSchool(parsed.school);
     setIdentity(parsed.identity);
@@ -226,51 +226,71 @@ export default function HomePage() {
     } else {
       setVisionInput((prev) => prev || parsed.school.vision || "");
     }
-  }
-
-  useEffect(() => {
-    const nowMs = Date.now();
-    setCurrentYear(new Date(nowMs).getFullYear());
-
-    const active = getActiveSession({ touchActivity: true });
-    setSession(active);
-
-    const cachedSettings = getLocalRows(TABLES.schoolSettings);
-    const foundSetting =
-      cachedSettings.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) ||
-      cachedSettings[0];
-    if (foundSetting) {
-      applyParsedSchool(foundSetting, true);
-    }
-
-    const cachedQuotes = getLocalRows(TABLES.quotes);
-    if (cachedQuotes.length > 0) {
-      setQuotes(cachedQuotes);
-      setDailyQuote(getDailyQuote(cachedQuotes, nowMs));
-    }
-
-    syncPull(TABLES.schoolSettings, null, false)
-      .then((rows) => {
-        const s =
-          rows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || rows[0];
-        if (s) applyParsedSchool(s, true);
-      })
-      .catch(() => {});
-
-    syncPull(TABLES.quotes, "created_at", false)
-      .then((qRows) => {
-        if (qRows.length > 0) {
-          setQuotes(qRows);
-          setDailyQuote(getDailyQuote(qRows, Date.now()));
-        }
-      })
-      .catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (quotes.length > 0) {
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+
+      const nowMs = Date.now();
+      setCurrentYear(new Date(nowMs).getFullYear());
+
+      const activeSession = getActiveSession({ touchActivity: true });
+      setSession(activeSession);
+
+      const cachedSettings = getLocalRows(TABLES.schoolSettings);
+      const foundSetting =
+        cachedSettings.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) ||
+        cachedSettings[0];
+      if (foundSetting) {
+        applyParsedSchool(foundSetting, true);
+      }
+
+      const cachedQuotes = getLocalRows(TABLES.quotes);
+      if (cachedQuotes.length > 0) {
+        setQuotes(cachedQuotes);
+        setDailyQuote(getDailyQuote(cachedQuotes, nowMs));
+      }
+
+      syncPull(TABLES.schoolSettings, null, false)
+        .then((rows) => {
+          if (!active) return;
+          const s =
+            rows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || rows[0];
+          if (s) applyParsedSchool(s, true);
+        })
+        .catch(() => {});
+
+      syncPull(TABLES.quotes, "created_at", false)
+        .then((qRows) => {
+          if (!active) return;
+          if (qRows.length > 0) {
+            setQuotes(qRows);
+            setDailyQuote(getDailyQuote(qRows, Date.now()));
+          }
+        })
+        .catch(() => {});
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [applyParsedSchool]);
+
+  useEffect(() => {
+    if (quotes.length === 0) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
       setDailyQuote(getDailyQuote(quotes, Date.now()));
-    }
+    }, 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [quotes]);
 
   const isAdmin = session?.role === "admin";

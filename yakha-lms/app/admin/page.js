@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import AuthGate, { clearYakhaSession } from "@/components/AuthGate";
 import {
   DEFAULT_SCHOOL_SETTINGS,
@@ -104,6 +105,7 @@ function isAdminStaff(item) {
 }
 
 export default function AdminPage() {
+  const router = useRouter();
   const [session, setSession] = useState(null);
   const [schoolForm, setSchoolForm] = useState(() =>
     sanitizeSchoolForm(DEFAULT_SCHOOL_SETTINGS)
@@ -230,19 +232,27 @@ export default function AdminPage() {
   }
 
   useEffect(() => {
-    setSession(getActiveSession({ touchActivity: true }));
-    setClasses(getLocalRows(TABLES.classes));
-    setTeachers(getLocalRows(TABLES.teachers));
-    setTendikList(getLocalRows(TENDIK_STORE_KEY));
-    setStudents(getLocalRows(TABLES.students));
-    setQuotes(getLocalRows(TABLES.quotes));
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) setSchoolForm(sanitizeSchoolForm(cachedCfg));
-    setQueueItems(getQueue());
-    loadAll(true);
-  }, []);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          setSession(getActiveSession({ touchActivity: true }));
+          setClasses(getLocalRows(TABLES.classes));
+          setTeachers(getLocalRows(TABLES.teachers));
+          setTendikList(getLocalRows(TENDIK_STORE_KEY));
+          setStudents(getLocalRows(TABLES.students));
+          setQuotes(getLocalRows(TABLES.quotes));
+          const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+            (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+          );
+          if (cachedCfg) setSchoolForm(sanitizeSchoolForm(cachedCfg));
+          setQueueItems(getQueue());
+          loadAll(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [loadAll]);
 
   async function handleSaveSchool(e) {
     e.preventDefault();
@@ -659,7 +669,7 @@ export default function AdminPage() {
 
   function handleLogout() {
     clearYakhaSession();
-    window.location.href = "/login";
+    router.push("/login");
   }
 
   function getClassName(classId) {
@@ -667,10 +677,9 @@ export default function AdminPage() {
   }
 
   const canManageAdmin =
-    !session ||
-    session.role === "admin" ||
-    session.role === "tendik" ||
-    session.role === "staff";
+    session?.role === "admin" ||
+    session?.role === "tendik" ||
+    session?.role === "staff";
 
   const tq = tendikSearch.trim().toLowerCase();
   const filteredTendik = tendikList.filter((item) => {
@@ -924,7 +933,7 @@ export default function AdminPage() {
                   {importResult.ignoredHeaders.length > 0 && (
                     <span>
                       {" "}
-                      - <strong>Diabaikan:</strong>{" "}
+                      • <strong>Diabaikan:</strong>{" "}
                       {importResult.ignoredHeaders.join(", ")}
                     </span>
                   )}

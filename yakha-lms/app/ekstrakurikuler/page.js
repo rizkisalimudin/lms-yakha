@@ -67,20 +67,28 @@ export default function EkstrakurikulerPage() {
   }
 
   useEffect(() => {
-    setSession(getActiveSession({ touchActivity: true }));
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) {
-      setSchool({
-        ...DEFAULT_SCHOOL_SETTINGS,
-        theme_primary: "#0b2545",
-        ...cachedCfg,
-      });
-    }
-    setItems(getLocalRows(TABLES.extracurriculars));
-    setQueueCount(getQueue().length);
-    loadEkskul(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          setSession(getActiveSession({ touchActivity: true }));
+          const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+            (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+          );
+          if (cachedCfg) {
+            setSchool({
+              ...DEFAULT_SCHOOL_SETTINGS,
+              theme_primary: "#0b2545",
+              ...cachedCfg,
+            });
+          }
+          setItems(getLocalRows(TABLES.extracurriculars));
+          setQueueCount(getQueue().length);
+          loadEkskul(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   async function handleCreateEkskul(e) {

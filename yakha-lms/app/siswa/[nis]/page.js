@@ -134,24 +134,32 @@ function SiswaDetailContent() {
   }
 
   useEffect(() => {
-    const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-      (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-    );
-    if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
-
-    const cachedClasses = getLocalRows(TABLES.classes);
-    setClasses(cachedClasses);
-    setTeachers(getLocalRows(TABLES.teachers));
-    setStudents(getLocalRows(TABLES.students));
-    setAssignments(getLocalRows(TABLES.assignments));
-    setSubmissions(getLocalRows(TABLES.submissions));
-    setQueueItems(getQueue());
-
-    setDraftFullName(formatStudentLabel(nisParam));
-    setDraftNis(nisParam);
-    setDraftClassId((prev) => prev || cachedClasses[0]?.id || "");
-
-    loadSiswaData(true);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+          const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+            (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+          );
+          if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
+      
+          const cachedClasses = getLocalRows(TABLES.classes);
+          setClasses(cachedClasses);
+          setTeachers(getLocalRows(TABLES.teachers));
+          setStudents(getLocalRows(TABLES.students));
+          setAssignments(getLocalRows(TABLES.assignments));
+          setSubmissions(getLocalRows(TABLES.submissions));
+          setQueueItems(getQueue());
+      
+          setDraftFullName(formatStudentLabel(nisParam));
+          setDraftNis(nisParam);
+          setDraftClassId((prev) => prev || cachedClasses[0]?.id || "");
+      
+          loadSiswaData(true);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [nisParam]);
 
   const registeredStudent = useMemo(
