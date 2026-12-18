@@ -52,10 +52,23 @@ function sanitizeSchoolConfig(rawCfg = {}) {
   };
 }
 
+function readStoredSession() {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function LoginPage() {
   const router = useRouter();
 
   const [role, setRole] = useState("guru");
+  const [activeSession, setActiveSession] = useState(null);
   const [school, setSchool] = useState(() =>
     sanitizeSchoolConfig(DEFAULT_SCHOOL_SETTINGS)
   );
@@ -129,6 +142,12 @@ export default function LoginPage() {
   }
 
   useEffect(() => {
+    const savedSession = readStoredSession();
+    setActiveSession(savedSession);
+    if (savedSession?.role === "guru" || savedSession?.role === "siswa" || savedSession?.role === "admin") {
+      setRole(savedSession.role);
+    }
+
     const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
       (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
     );
@@ -141,15 +160,35 @@ export default function LoginPage() {
   }, []);
 
   function saveSession(sessionPayload) {
+    const fullSession = {
+      ...sessionPayload,
+      logged_at: new Date().toISOString(),
+    };
+    setActiveSession(fullSession);
     if (typeof window === "undefined") return;
     try {
-      window.localStorage.setItem(
-        SESSION_KEY,
-        JSON.stringify({ ...sessionPayload, logged_at: new Date().toISOString() })
-      );
+      window.localStorage.setItem(SESSION_KEY, JSON.stringify(fullSession));
     } catch {
       // Abaikan jika gagal menyimpan sesi lokal
     }
+  }
+
+  function handleLogout() {
+    setActiveSession(null);
+    setAdminUsername("");
+    setAdminPassword("");
+    setTeacherIdentifier("");
+    setTeacherPassword("");
+    setStudentIdentifier("");
+    setStudentPassword("");
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(SESSION_KEY);
+      } catch {
+        // Abaikan jika gagal menghapus sesi lokal
+      }
+    }
+    setStatusMessage("Anda telah keluar dari akun. Silakan login kembali.");
   }
 
   function handleAdminLogin(e) {
@@ -165,7 +204,11 @@ export default function LoginPage() {
       adminUsername.trim() === expectedUser &&
       adminPassword === expectedPass
     ) {
-      saveSession({ role: "admin", username: expectedUser });
+      saveSession({
+        role: "admin",
+        displayName: "Administrator Sekolah",
+        identifier: expectedUser,
+      });
       setStatusMessage("Login Admin berhasil. Mengalihkan ke Portal Admin...");
       router.push("/admin");
       return;
@@ -193,11 +236,8 @@ export default function LoginPage() {
       return;
     }
 
-    if (
-      matchedTeacher.password &&
-      String(matchedTeacher.password).trim() !== "" &&
-      teacherPassword !== String(matchedTeacher.password)
-    ) {
+    const storedPassword = String(matchedTeacher.password || "").trim();
+    if (storedPassword !== "" && teacherPassword !== storedPassword) {
       setStatusMessage("Password akun guru tidak sesuai.");
       return;
     }
@@ -205,8 +245,8 @@ export default function LoginPage() {
     saveSession({
       role: "guru",
       teacherId: matchedTeacher.id,
-      fullName: matchedTeacher.full_name,
-      email: matchedTeacher.email || "",
+      displayName: matchedTeacher.full_name,
+      identifier: matchedTeacher.email || matchedTeacher.nip || matchedTeacher.full_name,
     });
     setStatusMessage(
       `Login Guru (${matchedTeacher.full_name}) berhasil. Mengalihkan ke Ruang Guru...`
@@ -222,17 +262,19 @@ export default function LoginPage() {
     const matchedStudent = findStudentByIdentifier(students, rawCode);
 
     if (!matchedStudent) {
-      saveSession({ role: "siswa", nis: rawCode, isDraft: true });
+      saveSession({
+        role: "siswa",
+        displayName: `Siswa (${rawCode})`,
+        identifier: rawCode,
+        nis: rawCode,
+        isDraft: true,
+      });
       router.push(`/siswa/${encodeURIComponent(rawCode)}`);
       return;
     }
 
-    if (
-      matchedStudent.password &&
-      String(matchedStudent.password).trim() !== "" &&
-      studentPassword.trim() !== "" &&
-      studentPassword !== String(matchedStudent.password)
-    ) {
+    const storedPassword = String(matchedStudent.password || "").trim();
+    if (storedPassword !== "" && studentPassword !== storedPassword) {
       setStatusMessage("Password akun siswa tidak sesuai.");
       return;
     }
@@ -241,7 +283,8 @@ export default function LoginPage() {
       role: "siswa",
       studentId: matchedStudent.id,
       nis: matchedStudent.nis || "",
-      fullName: getStudentDisplayName(matchedStudent),
+      displayName: getStudentDisplayName(matchedStudent),
+      identifier: matchedStudent.nis || matchedStudent.id,
     });
     router.push(getStudentWorkspaceHref(matchedStudent));
   }
@@ -283,7 +326,63 @@ export default function LoginPage() {
           </h1>
           <p className="mt-1 text-xs text-slate-600">{school.concept_label}</p>
         </div>
+
+        {activeSession && (
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+          >
+            Keluar Akun
+          </button>
+        )}
       </div>
+
+      {activeSession && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+          <div>
+            <span className="font-bold uppercase text-emerald-800">
+              Sedang Masuk ({activeSession.role}):
+            </span>{" "}
+            <strong className="text-sm">{activeSession.displayName || activeSession.identifier}</strong>
+            {activeSession.identifier && activeSession.displayName && (
+              <span className="ml-1.5 text-emerald-800">
+                • {activeSession.identifier}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeSession.role === "guru" && (
+              <Link
+                href="/guru"
+                className="rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
+              >
+                Buka Ruang Guru →
+              </Link>
+            )}
+            {activeSession.role === "siswa" && (
+              <Link
+                href={
+                  activeSession.nis
+                    ? `/siswa/${encodeURIComponent(activeSession.nis)}`
+                    : "/siswa"
+                }
+                className="rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
+              >
+                Buka Halaman Siswa →
+              </Link>
+            )}
+            {activeSession.role === "admin" && (
+              <Link
+                href="/admin"
+                className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
+              >
+                Buka Portal Admin →
+              </Link>
+            )}
+          </div>
+        </section>
+      )}
 
       <SyncStatusBanner
         statusMessage={statusMessage}
@@ -349,7 +448,7 @@ export default function LoginPage() {
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-700">
-                Password (jika diatur)
+                Password Guru
               </label>
               <input
                 type="password"
@@ -387,7 +486,7 @@ export default function LoginPage() {
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-700">
-                Password (opsional jika belum diubah)
+                Password Siswa
               </label>
               <input
                 type="password"
