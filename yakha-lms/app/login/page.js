@@ -19,12 +19,46 @@ import {
 import SyncStatusBanner from "@/components/SyncStatusBanner";
 
 const SESSION_KEY = "yakha_lms_session_v1";
+const META_MARKERS = ["__YAKHA_META_V1__:", "YAKHA_META_V1__:"];
+
+function stripYakhaMeta(value, fallback = "") {
+  if (typeof value !== "string") return fallback;
+  let cleaned = value;
+  for (const marker of META_MARKERS) {
+    if (cleaned.includes(marker)) {
+      cleaned = cleaned.split(marker)[0];
+    }
+  }
+  cleaned = cleaned.trim();
+  if (!cleaned || cleaned.startsWith("{") || cleaned.startsWith("[")) {
+    return fallback;
+  }
+  return cleaned;
+}
+
+function sanitizeSchoolConfig(rawCfg = {}) {
+  const merged = { ...DEFAULT_SCHOOL_SETTINGS, ...rawCfg };
+  return {
+    ...merged,
+    school_name:
+      stripYakhaMeta(merged.school_name, DEFAULT_SCHOOL_SETTINGS.school_name) ||
+      DEFAULT_SCHOOL_SETTINGS.school_name,
+    concept_label:
+      stripYakhaMeta(
+        merged.concept_label,
+        DEFAULT_SCHOOL_SETTINGS.concept_label || "Portal Belajar Digital Terpadu"
+      ) || "Portal Belajar Digital Terpadu",
+    vision: stripYakhaMeta(merged.vision, DEFAULT_SCHOOL_SETTINGS.vision || ""),
+  };
+}
 
 export default function LoginPage() {
   const router = useRouter();
 
   const [role, setRole] = useState("guru");
-  const [school, setSchool] = useState(DEFAULT_SCHOOL_SETTINGS);
+  const [school, setSchool] = useState(() =>
+    sanitizeSchoolConfig(DEFAULT_SCHOOL_SETTINGS)
+  );
   const [teachers, setTeachers] = useState([]);
   const [students, setStudents] = useState([]);
 
@@ -62,7 +96,7 @@ export default function LoginPage() {
         const cfgRows = cfgRes.value || [];
         const cfg =
           cfgRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cfgRows[0];
-        if (cfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cfg });
+        if (cfg) setSchool(sanitizeSchoolConfig(cfg));
       } else {
         errors.push(cfgRes.reason?.message || "Gagal memuat pengaturan sekolah");
       }
@@ -98,7 +132,7 @@ export default function LoginPage() {
     const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
       (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
     );
-    if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
+    if (cachedCfg) setSchool(sanitizeSchoolConfig(cachedCfg));
 
     setTeachers(getLocalRows(TABLES.teachers));
     setStudents(getLocalRows(TABLES.students));
@@ -137,9 +171,7 @@ export default function LoginPage() {
       return;
     }
 
-    setStatusMessage(
-      "Username atau password admin tidak sesuai."
-    );
+    setStatusMessage("Username atau password admin tidak sesuai.");
   }
 
   function handleTeacherLogin(e) {
