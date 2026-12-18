@@ -58,7 +58,8 @@ function readStoredSession() {
     const raw = window.localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
+    if (!parsed || typeof parsed !== "object" || !parsed.role) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -144,9 +145,6 @@ export default function LoginPage() {
   useEffect(() => {
     const savedSession = readStoredSession();
     setActiveSession(savedSession);
-    if (savedSession?.role === "guru" || savedSession?.role === "siswa" || savedSession?.role === "admin") {
-      setRole(savedSession.role);
-    }
 
     const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
       (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
@@ -188,11 +186,20 @@ export default function LoginPage() {
         // Abaikan jika gagal menghapus sesi lokal
       }
     }
-    setStatusMessage("Anda telah keluar dari akun. Silakan login kembali.");
+    setStatusMessage(
+      "Sesi akun telah diakhiri. Silakan masuk kembali dengan akun yang diinginkan."
+    );
   }
 
   function handleAdminLogin(e) {
     e.preventDefault();
+    if (activeSession) {
+      setStatusMessage(
+        "Anda sedang masuk ke akun aktif. Klik 'Keluar Akun' terlebih dahulu untuk ganti akun."
+      );
+      return;
+    }
+
     const expectedUser = String(
       school.admin_username || DEFAULT_SCHOOL_SETTINGS.admin_username
     ).trim();
@@ -209,6 +216,8 @@ export default function LoginPage() {
         displayName: "Administrator Sekolah",
         identifier: expectedUser,
       });
+      setAdminUsername("");
+      setAdminPassword("");
       setStatusMessage("Login Admin berhasil. Mengalihkan ke Portal Admin...");
       router.push("/admin");
       return;
@@ -219,6 +228,13 @@ export default function LoginPage() {
 
   function handleTeacherLogin(e) {
     e.preventDefault();
+    if (activeSession) {
+      setStatusMessage(
+        "Anda sedang masuk ke akun aktif. Klik 'Keluar Akun' terlebih dahulu untuk ganti akun."
+      );
+      return;
+    }
+
     const rawId = teacherIdentifier.trim().toLowerCase();
     if (!rawId) return;
 
@@ -246,8 +262,11 @@ export default function LoginPage() {
       role: "guru",
       teacherId: matchedTeacher.id,
       displayName: matchedTeacher.full_name,
-      identifier: matchedTeacher.email || matchedTeacher.nip || matchedTeacher.full_name,
+      identifier:
+        matchedTeacher.email || matchedTeacher.nip || matchedTeacher.full_name,
     });
+    setTeacherIdentifier("");
+    setTeacherPassword("");
     setStatusMessage(
       `Login Guru (${matchedTeacher.full_name}) berhasil. Mengalihkan ke Ruang Guru...`
     );
@@ -256,6 +275,13 @@ export default function LoginPage() {
 
   function handleStudentLogin(e) {
     e.preventDefault();
+    if (activeSession) {
+      setStatusMessage(
+        "Anda sedang masuk ke akun aktif. Klik 'Keluar Akun' terlebih dahulu untuk ganti akun."
+      );
+      return;
+    }
+
     const rawCode = studentIdentifier.trim();
     if (!rawCode) return;
 
@@ -269,6 +295,8 @@ export default function LoginPage() {
         nis: rawCode,
         isDraft: true,
       });
+      setStudentIdentifier("");
+      setStudentPassword("");
       router.push(`/siswa/${encodeURIComponent(rawCode)}`);
       return;
     }
@@ -286,6 +314,8 @@ export default function LoginPage() {
       displayName: getStudentDisplayName(matchedStudent),
       identifier: matchedStudent.nis || matchedStudent.id,
     });
+    setStudentIdentifier("");
+    setStudentPassword("");
     router.push(getStudentWorkspaceHref(matchedStudent));
   }
 
@@ -338,52 +368,6 @@ export default function LoginPage() {
         )}
       </div>
 
-      {activeSession && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
-          <div>
-            <span className="font-bold uppercase text-emerald-800">
-              Sedang Masuk ({activeSession.role}):
-            </span>{" "}
-            <strong className="text-sm">{activeSession.displayName || activeSession.identifier}</strong>
-            {activeSession.identifier && activeSession.displayName && (
-              <span className="ml-1.5 text-emerald-800">
-                • {activeSession.identifier}
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {activeSession.role === "guru" && (
-              <Link
-                href="/guru"
-                className="rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
-              >
-                Buka Ruang Guru →
-              </Link>
-            )}
-            {activeSession.role === "siswa" && (
-              <Link
-                href={
-                  activeSession.nis
-                    ? `/siswa/${encodeURIComponent(activeSession.nis)}`
-                    : "/siswa"
-                }
-                className="rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
-              >
-                Buka Halaman Siswa →
-              </Link>
-            )}
-            {activeSession.role === "admin" && (
-              <Link
-                href="/admin"
-                className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
-              >
-                Buka Portal Admin →
-              </Link>
-            )}
-          </div>
-        </section>
-      )}
-
       <SyncStatusBanner
         statusMessage={statusMessage}
         queueItems={queueItems}
@@ -393,158 +377,241 @@ export default function LoginPage() {
         onClearQueue={handleClearQueue}
       />
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex flex-wrap gap-2 border-b border-slate-100 pb-4">
-          <button
-            type="button"
-            onClick={() => setRole("guru")}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-              role === "guru"
-                ? "bg-emerald-600 text-white"
-                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-            }`}
-          >
-            Guru
-          </button>
-          <button
-            type="button"
-            onClick={() => setRole("siswa")}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-              role === "siswa"
-                ? "bg-emerald-600 text-white"
-                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-            }`}
-          >
-            Siswa
-          </button>
-          <button
-            type="button"
-            onClick={() => setRole("admin")}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-              role === "admin"
-                ? "bg-emerald-600 text-white"
-                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-            }`}
-          >
-            Admin
-          </button>
+      {activeSession ? (
+        <section className="space-y-4 rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold uppercase text-emerald-800">
+                Akun Sedang Aktif ({activeSession.role})
+              </span>
+              <h2 className="mt-2 text-xl font-bold text-slate-900">
+                {activeSession.displayName || activeSession.identifier}
+              </h2>
+              {activeSession.identifier && (
+                <p className="text-xs text-slate-600">
+                  Identitas akun: <strong>{activeSession.identifier}</strong>
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"
+            >
+              Keluar Akun untuk Ganti Akun
+            </button>
+          </div>
+
+          <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
+            Form login ke akun lain dikunci selama akun ini masih masuk. Klik{" "}
+            <strong>Keluar Akun</strong> terlebih dahulu jika ingin masuk dengan
+            akun atau peran lain.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            {activeSession.role === "guru" && (
+              <Link
+                href="/guru"
+                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
+              >
+                Lanjut ke Ruang Guru →
+              </Link>
+            )}
+            {activeSession.role === "siswa" && (
+              <Link
+                href={
+                  activeSession.nis
+                    ? `/siswa/${encodeURIComponent(activeSession.nis)}`
+                    : "/siswa"
+                }
+                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
+              >
+                Lanjut ke Halaman Siswa →
+              </Link>
+            )}
+            {activeSession.role === "admin" && (
+              <Link
+                href="/admin"
+                className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+              >
+                Lanjut ke Portal Admin →
+              </Link>
+            )}
+          </div>
+        </section>
+      ) : (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap gap-2 border-b border-slate-100 pb-4">
+            <button
+              type="button"
+              onClick={() => setRole("guru")}
+              className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+                role === "guru"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              Guru
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole("siswa")}
+              className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+                role === "siswa"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              Siswa
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole("admin")}
+              className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+                role === "admin"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              Admin
+            </button>
+          </div>
+
+          {role === "guru" && (
+            <form
+              onSubmit={handleTeacherLogin}
+              autoComplete="off"
+              className="mt-5 space-y-4"
+            >
+              <h2 className="text-lg font-bold text-slate-900">Login Guru</h2>
+              <div>
+                <label className="block text-xs font-bold text-slate-700">
+                  Email / NIP / Nama Lengkap Guru
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Contoh: rizkisalimudin@gmail.com"
+                  value={teacherIdentifier}
+                  onChange={(e) => setTeacherIdentifier(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700">
+                  Password Guru
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Masukkan password guru..."
+                  value={teacherPassword}
+                  onChange={(e) => setTeacherPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                Masuk ke Ruang Guru
+              </button>
+            </form>
+          )}
+
+          {role === "siswa" && (
+            <form
+              onSubmit={handleStudentLogin}
+              autoComplete="off"
+              className="mt-5 space-y-4"
+            >
+              <h2 className="text-lg font-bold text-slate-900">Login Siswa</h2>
+              <div>
+                <label className="block text-xs font-bold text-slate-700">
+                  NIS atau ID Siswa
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Masukkan NIS atau ID siswa..."
+                  value={studentIdentifier}
+                  onChange={(e) => setStudentIdentifier(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700">
+                  Password Siswa
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Masukkan password siswa..."
+                  value={studentPassword}
+                  onChange={(e) => setStudentPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                Masuk ke Halaman Siswa
+              </button>
+            </form>
+          )}
+
+          {role === "admin" && (
+            <form
+              onSubmit={handleAdminLogin}
+              autoComplete="off"
+              className="mt-5 space-y-4"
+            >
+              <h2 className="text-lg font-bold text-slate-900">Login Admin</h2>
+              <div>
+                <label className="block text-xs font-bold text-slate-700">
+                  Username Admin
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Username admin"
+                  value={adminUsername}
+                  onChange={(e) => setAdminUsername(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700">
+                  Password Admin
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Password admin"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                Masuk ke Portal Admin
+              </button>
+            </form>
+          )}
         </div>
-
-        {role === "guru" && (
-          <form onSubmit={handleTeacherLogin} className="mt-5 space-y-4">
-            <h2 className="text-lg font-bold text-slate-900">Login Guru</h2>
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                Email / NIP / Nama Lengkap Guru
-              </label>
-              <input
-                type="text"
-                placeholder="Contoh: rizkisalimudin@gmail.com"
-                value={teacherIdentifier}
-                onChange={(e) => setTeacherIdentifier(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                Password Guru
-              </label>
-              <input
-                type="password"
-                placeholder="Masukkan password guru..."
-                value={teacherPassword}
-                onChange={(e) => setTeacherPassword(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              Masuk ke Ruang Guru
-            </button>
-          </form>
-        )}
-
-        {role === "siswa" && (
-          <form onSubmit={handleStudentLogin} className="mt-5 space-y-4">
-            <h2 className="text-lg font-bold text-slate-900">Login Siswa</h2>
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                NIS atau ID Siswa
-              </label>
-              <input
-                type="text"
-                placeholder="Masukkan NIS atau ID siswa..."
-                value={studentIdentifier}
-                onChange={(e) => setStudentIdentifier(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                Password Siswa
-              </label>
-              <input
-                type="password"
-                placeholder="Masukkan password siswa..."
-                value={studentPassword}
-                onChange={(e) => setStudentPassword(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              Masuk ke Halaman Siswa
-            </button>
-          </form>
-        )}
-
-        {role === "admin" && (
-          <form onSubmit={handleAdminLogin} className="mt-5 space-y-4">
-            <h2 className="text-lg font-bold text-slate-900">Login Admin</h2>
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                Username Admin
-              </label>
-              <input
-                type="text"
-                placeholder="Username admin"
-                value={adminUsername}
-                onChange={(e) => setAdminUsername(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                Password Admin
-              </label>
-              <input
-                type="password"
-                placeholder="Password admin"
-                value={adminPassword}
-                onChange={(e) => setAdminPassword(e.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              Masuk ke Portal Admin
-            </button>
-          </form>
-        )}
-      </div>
+      )}
     </main>
   );
 }
