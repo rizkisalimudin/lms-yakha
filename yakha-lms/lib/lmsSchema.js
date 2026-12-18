@@ -203,6 +203,8 @@ export const DEFAULT_QUOTES = [
   },
 ];
 
+const NULLABLE_IF_EMPTY_KEYS = new Set(["nip", "nip_nuptk", "email", "class_id", "teacher_id"]);
+
 export function slugify(text = "") {
   return text
     .toString()
@@ -216,9 +218,20 @@ export function slugify(text = "") {
 export function sanitizePayload(table, rawPayload) {
   const allowed = TABLE_COLUMNS[table] || [];
   const cleaned = {};
+  if (!rawPayload || typeof rawPayload !== "object") return cleaned;
+
   for (const key of allowed) {
     if (Object.prototype.hasOwnProperty.call(rawPayload, key)) {
-      cleaned[key] = rawPayload[key];
+      let val = rawPayload[key];
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (NULLABLE_IF_EMPTY_KEYS.has(key) && trimmed === "") {
+          val = null;
+        } else {
+          val = trimmed;
+        }
+      }
+      cleaned[key] = val;
     }
   }
   return cleaned;

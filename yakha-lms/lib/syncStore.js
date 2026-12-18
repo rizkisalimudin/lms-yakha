@@ -54,10 +54,15 @@ function setQueue(items) {
   }
 }
 
-function enqueueOperation(op) {
+export function clearQueue() {
+  setQueue([]);
+}
+
+function enqueueOperation(op, lastError = "") {
   const current = getQueue();
   current.push({
     ...op,
+    last_error: lastError || undefined,
     queued_at: new Date().toISOString(),
   });
   setQueue(current);
@@ -100,20 +105,31 @@ export async function syncCreate(table, rawPayload) {
   setLocalRows(table, [optimisticRow, ...currentLocal]);
 
   if (!supabase) {
-    enqueueOperation({ action: "create", table, payload: optimisticRow });
+    enqueueOperation(
+      { action: "create", table, payload: optimisticRow },
+      "Supabase belum terkonfigurasi"
+    );
     throw new Error(
       `Supabase belum terkonfigurasi. Data ${table} disimpan ke Local Storage & antrean.`
     );
   }
 
+  const insertBody = { ...payload };
+  if (String(insertBody.id || "").startsWith("tmp-")) {
+    delete insertBody.id;
+  }
+
   const { data, error } = await supabase
     .from(table)
-    .insert(payload)
+    .insert(insertBody)
     .select()
     .single();
 
   if (error) {
-    enqueueOperation({ action: "create", table, payload: optimisticRow });
+    enqueueOperation(
+      { action: "create", table, payload: insertBody },
+      error.message
+    );
     throw new Error(`Gagal simpan ${table} ke Supabase (${error.message}). Masuk antrean lokal.`);
   }
 
@@ -141,7 +157,10 @@ export async function syncUpdate(table, id, rawPatch) {
   const optimisticRow = optimisticList.find((r) => r.id === id) || { id, ...patch };
 
   if (!supabase) {
-    enqueueOperation({ action: "update", table, id, payload: patch });
+    enqueueOperation(
+      { action: "update", table, id, payload: patch },
+      "Supabase belum terkonfigurasi"
+    );
     throw new Error(
       `Supabase belum terkonfigurasi. Perubahan ${table} disimpan ke Local Storage & antrean.`
     );
@@ -155,7 +174,10 @@ export async function syncUpdate(table, id, rawPatch) {
     .maybeSingle();
 
   if (error) {
-    enqueueOperation({ action: "update", table, id, payload: patch });
+    enqueueOperation(
+      { action: "update", table, id, payload: patch },
+      error.message
+    );
     throw new Error(`Gagal update ${table} di Supabase (${error.message}). Masuk antrean lokal.`);
   }
 
@@ -173,7 +195,10 @@ export async function syncDelete(table, id) {
   );
 
   if (!supabase) {
-    enqueueOperation({ action: "delete", table, id });
+    enqueueOperation(
+      { action: "delete", table, id },
+      "Supabase belum terkonfigurasi"
+    );
     throw new Error(
       `Supabase belum terkonfigurasi. Hapus ${table} dicatat di Local Storage & antrean.`
     );
@@ -181,7 +206,10 @@ export async function syncDelete(table, id) {
 
   const { error } = await supabase.from(table).delete().eq("id", id);
   if (error) {
-    enqueueOperation({ action: "delete", table, id });
+    enqueueOperation(
+      { action: "delete", table, id },
+      error.message
+    );
     throw new Error(`Gagal hapus ${table} di Supabase (${error.message}). Masuk antrean lokal.`);
   }
 }
@@ -199,7 +227,9 @@ export async function syncFlushQueue() {
     try {
       if (item.action === "create") {
         const clean = sanitizePayload(item.table, item.payload || {});
-        delete clean.id;
+        if (!clean.id || String(clean.id).startsWith("tmp-")) {
+          delete clean.id;
+        }
         const { error } = await supabase.from(item.table).insert(clean);
         if (error) throw error;
       } else if (item.action === "update" && item.id) {
@@ -211,8 +241,11 @@ export async function syncFlushQueue() {
         if (error) throw error;
       }
       flushed += 1;
-    } catch {
-      remaining.push(item);
+    } catch (err) {
+      remaining.push({
+        ...item,
+        last_error: err?.message || item.last_error || "Gagal sinkron",
+      });
     }
   }
 

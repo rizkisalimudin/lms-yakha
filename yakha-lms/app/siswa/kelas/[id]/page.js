@@ -4,8 +4,16 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { TABLES } from "@/lib/lmsSchema";
-import { getLocalRows, syncPull, syncCreate } from "@/lib/syncStore";
+import {
+  clearQueue,
+  getLocalRows,
+  getQueue,
+  syncCreate,
+  syncFlushQueue,
+  syncPull,
+} from "@/lib/syncStore";
 import { uploadSubmissionPhoto } from "@/lib/storageUpload";
+import SyncStatusBanner from "@/components/SyncStatusBanner";
 
 const INITIAL_SUBMISSION_FORM = {
   assignment_id: "",
@@ -24,6 +32,7 @@ function SiswaKelasContent() {
   const [submissions, setSubmissions] = useState([]);
 
   const [form, setForm] = useState(INITIAL_SUBMISSION_FORM);
+  const [queueItems, setQueueItems] = useState([]);
   const [statusMessage, setStatusMessage] = useState("Memuat data kelas...");
   const [loading, setLoading] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -32,13 +41,34 @@ function SiswaKelasContent() {
     async (showNotice = true) => {
       if (!classId) return;
       setLoading(true);
+      setQueueItems(getQueue());
+      const errors = [];
+
       try {
-        const [clsRows, stdRows, asgRows, subRows] = await Promise.all([
+        const [clsRes, stdRes, asgRes, subRes] = await Promise.allSettled([
           syncPull(TABLES.classes, "created_at", false),
           syncPull(TABLES.students, "created_at", false),
           syncPull(TABLES.assignments, "created_at", false),
           syncPull(TABLES.submissions, "submitted_at", false),
         ]);
+
+        const clsRows = clsRes.status === "fulfilled" ? clsRes.value || [] : [];
+        const stdRows = stdRes.status === "fulfilled" ? stdRes.value || [] : [];
+        const asgRows = asgRes.status === "fulfilled" ? asgRes.value || [] : [];
+        const subRows = subRes.status === "fulfilled" ? subRes.value || [] : [];
+
+        if (clsRes.status !== "fulfilled") {
+          errors.push(clsRes.reason?.message || "Gagal memuat kelas");
+        }
+        if (stdRes.status !== "fulfilled") {
+          errors.push(stdRes.reason?.message || "Gagal memuat siswa");
+        }
+        if (asgRes.status !== "fulfilled") {
+          errors.push(asgRes.reason?.message || "Gagal memuat tugas");
+        }
+        if (subRes.status !== "fulfilled") {
+          errors.push(subRes.reason?.message || "Gagal memuat pengumpulan tugas");
+        }
 
         const matchedClass = clsRows.find((c) => c.id === classId) || null;
         const classStudents = stdRows.filter((s) => s.class_id === classId);
@@ -56,15 +86,22 @@ function SiswaKelasContent() {
         }));
 
         if (showNotice) {
-          setStatusMessage(
-            matchedClass
-              ? `Data Kelas ${matchedClass.name} tersinkron dengan Supabase & Local Storage.`
-              : `Kelas dengan ID "${classId}" tidak ditemukan.`
-          );
+          if (errors.length > 0) {
+            setStatusMessage(
+              `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
+            );
+          } else {
+            setStatusMessage(
+              matchedClass
+                ? `Data Kelas ${matchedClass.name} tersinkron dengan Supabase & Local Storage.`
+                : `Kelas dengan ID "${classId}" tidak ditemukan.`
+            );
+          }
         }
       } catch (err) {
         setStatusMessage(err.message);
       } finally {
+        setQueueItems(getQueue());
         setLoading(false);
       }
     },
@@ -73,7 +110,9 @@ function SiswaKelasContent() {
 
   useEffect(() => {
     const cachedClasses = getLocalRows(TABLES.classes);
-    const cachedStudents = getLocalRows(TABLES.students).filter((s) => s.class_id === classId);
+    const cachedStudents = getLocalRows(TABLES.students).filter(
+      (s) => s.class_id === classId
+    );
     const cachedAssignments = getLocalRows(TABLES.assignments).filter(
       (a) => a.class_id === classId
     );
@@ -81,6 +120,7 @@ function SiswaKelasContent() {
     setStudents(cachedStudents);
     setAssignments(cachedAssignments);
     setSubmissions(getLocalRows(TABLES.submissions));
+    setQueueItems(getQueue());
     loadKelasData(true);
   }, [classId, loadKelasData]);
 
@@ -89,7 +129,10 @@ function SiswaKelasContent() {
     if (!file) return;
     setUploadingPhoto(true);
     try {
-      const publicUrl = await uploadSubmissionPhoto(file, `kelas-${classId || "umum"}`);
+      const publicUrl = await uploadSubmissionPhoto(
+        file,
+        `kelas-${classId || "umum"}`
+      );
       if (publicUrl) {
         setForm((prev) => ({ ...prev, file_url: publicUrl }));
         setStatusMessage("Foto tugas berhasil diunggah ke Supabase Storage.");
@@ -121,24 +164,55 @@ function SiswaKelasContent() {
         file_url: "",
         notes: "",
       }));
-      setStatusMessage("Tugas siswa berhasil dikirim ke Supabase & Local Storage.");
+      setStatusMessage(
+        "Tugas siswa berhasil dikirim ke Supabase & Local Storage."
+      );
     } catch (err) {
       setStatusMessage(err.message);
       setSubmissions(getLocalRows(TABLES.submissions));
+    } finally {
+      setQueueItems(getQueue());
+      setLoading(false);
+    }
+  }
+
+  async function handleFlushQueue() {
+    setLoading(true);
+    try {
+      const res = await syncFlushQueue();
+      setQueueItems(getQueue());
+      setStatusMessage(
+        `Antrean diproses: ${res.flushed} tersinkron ke Supabase, sisa ${res.remaining} antrean.`
+      );
+      await loadKelasData(false);
+    } catch (err) {
+      setStatusMessage(err.message);
     } finally {
       setLoading(false);
     }
   }
 
+  function handleClearQueue() {
+    clearQueue();
+    setQueueItems([]);
+    setStatusMessage("Antrean lokal berhasil dibersihkan.");
+  }
+
   const assignmentIdsInClass = new Set(assignments.map((a) => a.id));
-  const classSubmissions = submissions.filter((s) => assignmentIdsInClass.has(s.assignment_id));
+  const classSubmissions = submissions.filter((s) =>
+    assignmentIdsInClass.has(s.assignment_id)
+  );
 
   function getStudentName(studentId) {
-    return students.find((s) => s.id === studentId)?.full_name || "Siswa";
+    return (
+      students.find((s) => s.id === studentId)?.full_name || "Siswa"
+    );
   }
 
   function getAssignmentTitle(assignmentId) {
-    return assignments.find((a) => a.id === assignmentId)?.title || "Tugas";
+    return (
+      assignments.find((a) => a.id === assignmentId)?.title || "Tugas"
+    );
   }
 
   return (
@@ -159,23 +233,22 @@ function SiswaKelasContent() {
           </h1>
           {classItem && (
             <p className="text-xs text-slate-500">
-              Tingkat {classItem.grade_level} • Tahun Ajaran {classItem.academic_year}
+              Tingkat {classItem.grade_level} • Tahun Ajaran{" "}
+              {classItem.academic_year}
             </p>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={() => loadKelasData(true)}
-          disabled={loading}
-          className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-        >
-          Sync Ulang
-        </button>
       </div>
 
-      <div className="mt-4 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
-        <strong>Status:</strong> {statusMessage}
+      <div className="mt-4">
+        <SyncStatusBanner
+          statusMessage={statusMessage}
+          queueItems={queueItems}
+          loading={loading}
+          onSyncNow={() => loadKelasData(true)}
+          onFlushQueue={handleFlushQueue}
+          onClearQueue={handleClearQueue}
+        />
       </div>
 
       <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6">
@@ -192,8 +265,12 @@ function SiswaKelasContent() {
               href={`/siswa/profil/${std.id}`}
               className="rounded-xl border border-slate-200 p-4 transition hover:border-emerald-500"
             >
-              <p className="font-bold text-slate-900">{std.full_name || "Nama Siswa"}</p>
-              <p className="mt-1 text-xs text-slate-500">NIS: {std.nis || "-"}</p>
+              <p className="font-bold text-slate-900">
+                {std.full_name || "Nama Siswa"}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                NIS: {std.nis || "-"}
+              </p>
               <p className="mt-3 text-xs font-semibold text-emerald-700">
                 Buka Halaman Siswa →
               </p>
@@ -209,18 +286,29 @@ function SiswaKelasContent() {
       </section>
 
       <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6">
-        <h2 className="text-lg font-bold text-slate-900">1. Tugas Aktif di Kelas</h2>
+        <h2 className="text-lg font-bold text-slate-900">
+          1. Tugas Aktif di Kelas
+        </h2>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {assignments.map((asg) => (
-            <div key={asg.id} className="rounded-xl border border-slate-200 p-4">
-              <p className="text-xs font-semibold uppercase text-emerald-700">{asg.subject}</p>
+            <div
+              key={asg.id}
+              className="rounded-xl border border-slate-200 p-4"
+            >
+              <p className="text-xs font-semibold uppercase text-emerald-700">
+                {asg.subject}
+              </p>
               <h3 className="mt-1 font-bold text-slate-900">{asg.title}</h3>
               {asg.description && (
-                <p className="mt-1 text-sm text-slate-600">{asg.description}</p>
+                <p className="mt-1 text-sm text-slate-600">
+                  {asg.description}
+                </p>
               )}
               <p className="mt-2 text-xs text-slate-500">
                 Tenggat:{" "}
-                {asg.due_date ? new Date(asg.due_date).toLocaleString("id-ID") : "Tidak diatur"}
+                {asg.due_date
+                  ? new Date(asg.due_date).toLocaleString("id-ID")
+                  : "Tidak diatur"}
               </p>
             </div>
           ))}
@@ -233,11 +321,18 @@ function SiswaKelasContent() {
       </section>
 
       <section className="mt-8 rounded-2xl border border-slate-200 bg-white p-6">
-        <h2 className="text-lg font-bold text-slate-900">2. Pengumpulan Tugas Siswa</h2>
-        <form onSubmit={handleSubmitAssignment} className="mt-4 grid gap-3 sm:grid-cols-2">
+        <h2 className="text-lg font-bold text-slate-900">
+          2. Pengumpulan Tugas Siswa
+        </h2>
+        <form
+          onSubmit={handleSubmitAssignment}
+          className="mt-4 grid gap-3 sm:grid-cols-2"
+        >
           <select
             value={form.assignment_id}
-            onChange={(e) => setForm({ ...form, assignment_id: e.target.value })}
+            onChange={(e) =>
+              setForm({ ...form, assignment_id: e.target.value })
+            }
             required
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
           >
@@ -301,7 +396,12 @@ function SiswaKelasContent() {
           <div className="sm:col-span-2">
             <button
               type="submit"
-              disabled={loading || uploadingPhoto || assignments.length === 0 || students.length === 0}
+              disabled={
+                loading ||
+                uploadingPhoto ||
+                assignments.length === 0 ||
+                students.length === 0
+              }
               className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
               Kirim Tugas
@@ -310,7 +410,9 @@ function SiswaKelasContent() {
         </form>
 
         <div className="mt-6 overflow-x-auto">
-          <h3 className="text-sm font-bold text-slate-800">Riwayat Pengumpulan & Nilai Kelas</h3>
+          <h3 className="text-sm font-bold text-slate-800">
+            Riwayat Pengumpulan & Nilai Kelas
+          </h3>
           <table className="mt-2 w-full text-left text-sm">
             <thead className="border-b border-slate-200 text-slate-500">
               <tr>
@@ -324,8 +426,12 @@ function SiswaKelasContent() {
             <tbody className="divide-y divide-slate-100">
               {classSubmissions.map((sub) => (
                 <tr key={sub.id}>
-                  <td className="py-2.5 pr-4 font-medium">{getStudentName(sub.student_id)}</td>
-                  <td className="py-2.5 pr-4">{getAssignmentTitle(sub.assignment_id)}</td>
+                  <td className="py-2.5 pr-4 font-medium">
+                    {getStudentName(sub.student_id)}
+                  </td>
+                  <td className="py-2.5 pr-4">
+                    {getAssignmentTitle(sub.assignment_id)}
+                  </td>
                   <td className="py-2.5 pr-4 text-xs">
                     {sub.notes && <p>{sub.notes}</p>}
                     {sub.file_url && (
@@ -340,9 +446,13 @@ function SiswaKelasContent() {
                     )}
                   </td>
                   <td className="py-2.5 pr-4 font-bold">
-                    {sub.score !== null && sub.score !== undefined ? sub.score : "-"}
+                    {sub.score !== null && sub.score !== undefined
+                      ? sub.score
+                      : "-"}
                   </td>
-                  <td className="py-2.5 text-xs text-slate-600">{sub.feedback || "-"}</td>
+                  <td className="py-2.5 text-xs text-slate-600">
+                    {sub.feedback || "-"}
+                  </td>
                 </tr>
               ))}
               {classSubmissions.length === 0 && (

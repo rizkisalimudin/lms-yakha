@@ -1,139 +1,307 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "@/lib/lmsSchema";
 import {
-  DEFAULT_SCHOOL_SETTINGS,
-  slugify,
-  TABLES,
-} from "@/lib/lmsSchema";
-import {
+  clearQueue,
   getLocalRows,
   getQueue,
   syncCreate,
-  syncDelete,
   syncFlushQueue,
   syncPull,
+  syncUpdate,
 } from "@/lib/syncStore";
-import { getActiveSession } from "@/lib/authSession";
+import SyncStatusBanner from "@/components/SyncStatusBanner";
 
-const INITIAL_TEACHER_FORM = {
-  full_name: "",
-  nip: "",
-  subject: "",
-  email: "",
-  password: "",
-};
-
-export default function GuruDirectoryPage() {
-  const [school, setSchool] = useState({
-    ...DEFAULT_SCHOOL_SETTINGS,
-    theme_primary: "#0b2545",
-  });
-  const [session, setSession] = useState(null);
+export default function GuruWorkspacePage() {
+  const [school, setSchool] = useState(DEFAULT_SCHOOL_SETTINGS);
   const [teachers, setTeachers] = useState([]);
+  const [classes, setClasses] = useState([]);
+  const [students, setStudents] = useState([]);
   const [assignments, setAssignments] = useState([]);
-  const [form, setForm] = useState(INITIAL_TEACHER_FORM);
+  const [submissions, setSubmissions] = useState([]);
+
+  const [selectedTeacherId, setSelectedTeacherId] = useState("");
+  const [selectedClassFilter, setSelectedClassFilter] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
-  const [queueCount, setQueueCount] = useState(0);
-  const [statusMessage, setStatusMessage] = useState(
-    "Memuat direktori guru..."
-  );
+
+  // Form buat tugas baru
+  const [title, setTitle] = useState("");
+  const [subject, setSubject] = useState("");
+  const [classId, setClassId] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [description, setDescription] = useState("");
+
+  // Draft nilai & feedback per submission.id
+  const [gradeDrafts, setGradeDrafts] = useState({});
+
+  const [queueItems, setQueueItems] = useState([]);
+  const [statusMessage, setStatusMessage] = useState("Memuat halaman guru...");
   const [loading, setLoading] = useState(false);
 
-  async function loadGuruDirectory(showNotice = true) {
+  async function loadGuruData(showNotice = true) {
     setLoading(true);
-    setQueueCount(getQueue().length);
+    setQueueItems(getQueue());
+    const errors = [];
+
     try {
-      const [cfgRows, tchRows, asgRows] = await Promise.all([
+      const results = await Promise.allSettled([
         syncPull(TABLES.schoolSettings, null, false),
         syncPull(TABLES.teachers, "created_at", false),
+        syncPull(TABLES.classes, "created_at", false),
+        syncPull(TABLES.students, "created_at", false),
         syncPull(TABLES.assignments, "created_at", false),
+        syncPull(TABLES.submissions, "submitted_at", false),
       ]);
 
-      const cfg =
-        cfgRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cfgRows[0];
-      if (cfg) {
-        setSchool({
-          ...DEFAULT_SCHOOL_SETTINGS,
-          theme_primary: "#0b2545",
-          ...cfg,
-        });
+      const [cfgRes, tchRes, clsRes, stdRes, asgRes, subRes] = results;
+
+      if (cfgRes.status === "fulfilled") {
+        const cfgRows = cfgRes.value || [];
+        const cfg =
+          cfgRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cfgRows[0];
+        if (cfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cfg });
+      } else {
+        errors.push(cfgRes.reason?.message || "Gagal memuat pengaturan sekolah");
       }
 
-      setTeachers(tchRows);
-      setAssignments(asgRows);
+      const loadedTeachers =
+        tchRes.status === "fulfilled" ? tchRes.value || [] : teachers;
+      if (tchRes.status === "fulfilled") {
+        setTeachers(tchRes.value || []);
+      } else {
+        errors.push(tchRes.reason?.message || "Gagal memuat data guru");
+      }
+
+      if (clsRes.status === "fulfilled") {
+        setClasses(clsRes.value || []);
+      } else {
+        errors.push(clsRes.reason?.message || "Gagal memuat kelas");
+      }
+
+      if (stdRes.status === "fulfilled") {
+        setStudents(stdRes.value || []);
+      } else {
+        errors.push(stdRes.reason?.message || "Gagal memuat siswa");
+      }
+
+      if (asgRes.status === "fulfilled") {
+        setAssignments(asgRes.value || []);
+      } else {
+        errors.push(asgRes.reason?.message || "Gagal memuat tugas");
+      }
+
+      const loadedSubmissions =
+        subRes.status === "fulfilled" ? subRes.value || [] : submissions;
+      if (subRes.status === "fulfilled") {
+        setSubmissions(subRes.value || []);
+      } else {
+        errors.push(subRes.reason?.message || "Gagal memuat pengumpulan tugas");
+      }
+
+      setSelectedTeacherId((prev) => {
+        if (prev) return prev;
+        const preferred = loadedTeachers.find(
+          (t) =>
+            String(t.email || "").toLowerCase() === "rizkisalimudin@gmail.com"
+        );
+        return preferred?.id || loadedTeachers[0]?.id || "";
+      });
+
+      setGradeDrafts((prev) => {
+        const next = { ...prev };
+        for (const sub of loadedSubmissions) {
+          if (!next[sub.id]) {
+            next[sub.id] = {
+              score:
+                sub.score !== null && sub.score !== undefined
+                  ? String(sub.score)
+                  : "",
+              feedback: sub.feedback || "",
+            };
+          }
+        }
+        return next;
+      });
 
       if (showNotice) {
         setStatusMessage(
-          "Direktori guru tersinkron dengan Supabase & Local Storage."
+          errors.length === 0
+            ? "Halaman guru tersinkron dengan Supabase & Local Storage."
+            : `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
         );
       }
     } catch (err) {
       setStatusMessage(err.message);
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    setSession(getActiveSession({ touchActivity: true }));
     const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
       (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
     );
-    if (cachedCfg) {
-      setSchool({
-        ...DEFAULT_SCHOOL_SETTINGS,
-        theme_primary: "#0b2545",
-        ...cachedCfg,
-      });
+    if (cachedCfg) setSchool({ ...DEFAULT_SCHOOL_SETTINGS, ...cachedCfg });
+
+    const cachedTeachers = getLocalRows(TABLES.teachers);
+    const cachedClasses = getLocalRows(TABLES.classes);
+    const cachedStudents = getLocalRows(TABLES.students);
+    const cachedAssignments = getLocalRows(TABLES.assignments);
+    const cachedSubmissions = getLocalRows(TABLES.submissions);
+
+    setTeachers(cachedTeachers);
+    setClasses(cachedClasses);
+    setStudents(cachedStudents);
+    setAssignments(cachedAssignments);
+    setSubmissions(cachedSubmissions);
+    setQueueItems(getQueue());
+
+    const preferred = cachedTeachers.find(
+      (t) => String(t.email || "").toLowerCase() === "rizkisalimudin@gmail.com"
+    );
+    setSelectedTeacherId(preferred?.id || cachedTeachers[0]?.id || "");
+    setClassId(cachedClasses[0]?.id || "");
+
+    const initialDrafts = {};
+    for (const sub of cachedSubmissions) {
+      initialDrafts[sub.id] = {
+        score:
+          sub.score !== null && sub.score !== undefined ? String(sub.score) : "",
+        feedback: sub.feedback || "",
+      };
     }
-    setTeachers(getLocalRows(TABLES.teachers));
-    setAssignments(getLocalRows(TABLES.assignments));
-    setQueueCount(getQueue().length);
-    loadGuruDirectory(true);
+    setGradeDrafts(initialDrafts);
+
+    loadGuruData(true);
   }, []);
 
-  async function handleCreateTeacher(e) {
+  const activeTeacher = useMemo(
+    () => teachers.find((t) => String(t.id) === String(selectedTeacherId)) || null,
+    [teachers, selectedTeacherId]
+  );
+
+  useEffect(() => {
+    if (activeTeacher?.subject && !subject) {
+      setSubject(activeTeacher.subject);
+    }
+  }, [activeTeacher, subject]);
+
+  const filteredAssignments = useMemo(() => {
+    return assignments.filter((asg) => {
+      if (
+        selectedClassFilter !== "ALL" &&
+        String(asg.class_id || "") !== String(selectedClassFilter)
+      ) {
+        return false;
+      }
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase().trim();
+      const clsName =
+        classes.find((c) => String(c.id) === String(asg.class_id))?.name || "";
+      return (
+        String(asg.title || "").toLowerCase().includes(q) ||
+        String(asg.subject || "").toLowerCase().includes(q) ||
+        String(clsName).toLowerCase().includes(q)
+      );
+    });
+  }, [assignments, classes, selectedClassFilter, searchQuery]);
+
+  const filteredSubmissions = useMemo(() => {
+    return submissions.filter((sub) => {
+      const asg = assignments.find((a) => String(a.id) === String(sub.assignment_id));
+      const std = students.find(
+        (s) =>
+          String(s.id) === String(sub.student_id) ||
+          (s.nis && String(s.nis) === String(sub.student_id))
+      );
+      const effectiveClassId = asg?.class_id || std?.class_id || "";
+
+      if (
+        selectedClassFilter !== "ALL" &&
+        String(effectiveClassId) !== String(selectedClassFilter)
+      ) {
+        return false;
+      }
+
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase().trim();
+      const studentName = std?.full_name || std?.name || String(sub.student_id || "");
+      const studentNis = std?.nis || "";
+      const asgTitle = asg?.title || "";
+
+      return (
+        String(studentName).toLowerCase().includes(q) ||
+        String(studentNis).toLowerCase().includes(q) ||
+        String(asgTitle).toLowerCase().includes(q) ||
+        String(sub.notes || "").toLowerCase().includes(q)
+      );
+    });
+  }, [submissions, assignments, students, selectedClassFilter, searchQuery]);
+
+  async function handleCreateAssignment(e) {
     e.preventDefault();
-    if (!form.full_name.trim()) return;
+    if (!title.trim()) return;
     setLoading(true);
     try {
-      const baseSlug = slugify(form.full_name.trim()) || `guru-${Date.now()}`;
-      const created = await syncCreate(TABLES.teachers, {
-        full_name: form.full_name.trim(),
-        nip: form.nip.trim(),
-        subject: form.subject.trim() || "Mata Pelajaran",
-        slug: baseSlug,
-        email: form.email.trim(),
-        password: form.password.trim() || "guru123",
+      const created = await syncCreate(TABLES.assignments, {
+        title: title.trim(),
+        description: description.trim(),
+        subject: (subject || activeTeacher?.subject || "").trim(),
+        class_id: classId || null,
+        teacher_id: activeTeacher?.id || null,
+        due_date: dueDate || null,
       });
-      setTeachers((prev) => [created, ...prev]);
-      setForm(INITIAL_TEACHER_FORM);
+      setAssignments((prev) => [created, ...prev]);
+      setTitle("");
+      setDescription("");
+      setDueDate("");
       setStatusMessage(
-        `Akun/profil guru "${created.full_name}" berhasil ditambahkan & disinkronkan.`
+        `Tugas "${created.title}" berhasil dibuat & disinkronkan.`
       );
     } catch (err) {
       setStatusMessage(err.message);
-      setTeachers(getLocalRows(TABLES.teachers));
+      setAssignments(getLocalRows(TABLES.assignments));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
 
-  async function handleDeleteTeacher(id) {
+  function handleDraftChange(subId, field, value) {
+    setGradeDrafts((prev) => ({
+      ...prev,
+      [subId]: {
+        score: prev[subId]?.score ?? "",
+        feedback: prev[subId]?.feedback ?? "",
+        [field]: value,
+      },
+    }));
+  }
+
+  async function handleSaveGrade(subId) {
+    const draft = gradeDrafts[subId] || { score: "", feedback: "" };
+    const trimmedScore = String(draft.score ?? "").trim();
+    const parsedScore =
+      trimmedScore === "" ? null : Number.isNaN(Number(trimmedScore)) ? trimmedScore : Number(trimmedScore);
+
     setLoading(true);
     try {
-      await syncDelete(TABLES.teachers, id);
-      setTeachers((prev) => prev.filter((t) => t.id !== id));
-      setStatusMessage("Data guru dihapus.");
+      const updated = await syncUpdate(TABLES.submissions, subId, {
+        score: parsedScore,
+        feedback: String(draft.feedback || "").trim(),
+      });
+      setSubmissions((prev) =>
+        prev.map((item) => (item.id === subId ? updated : item))
+      );
+      setStatusMessage("Nilai dan feedback tugas siswa berhasil disimpan.");
     } catch (err) {
       setStatusMessage(err.message);
-      setTeachers(getLocalRows(TABLES.teachers));
+      setSubmissions(getLocalRows(TABLES.submissions));
     } finally {
-      setQueueCount(getQueue().length);
+      setQueueItems(getQueue());
       setLoading(false);
     }
   }
@@ -142,11 +310,11 @@ export default function GuruDirectoryPage() {
     setLoading(true);
     try {
       const res = await syncFlushQueue();
-      setQueueCount(res.remaining);
+      setQueueItems(getQueue());
       setStatusMessage(
         `Antrean diproses: ${res.flushed} tersinkron ke Supabase, sisa ${res.remaining} antrean.`
       );
-      await loadGuruDirectory(false);
+      await loadGuruData(false);
     } catch (err) {
       setStatusMessage(err.message);
     } finally {
@@ -154,201 +322,305 @@ export default function GuruDirectoryPage() {
     }
   }
 
-  const canManage = !session || session.role === "admin";
-  const q = searchQuery.trim().toLowerCase();
-  const filteredTeachers = teachers.filter((t) => {
-    if (!q) return true;
-    return [t.full_name, t.subject, t.nip, t.email]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(q);
-  });
+  function handleClearQueue() {
+    clearQueue();
+    setQueueItems([]);
+    setStatusMessage("Antrean lokal berhasil dibersihkan.");
+  }
+
+  function getClassName(cId) {
+    if (!cId) return "Semua Kelas";
+    return classes.find((c) => String(c.id) === String(cId))?.name || "Kelas";
+  }
+
+  function getStudentInfo(studentId) {
+    const found = students.find(
+      (s) =>
+        String(s.id) === String(studentId) ||
+        (s.nis && String(s.nis) === String(studentId))
+    );
+    return {
+      name: found?.full_name || found?.name || String(studentId || "Siswa"),
+      nis: found?.nis || "-",
+      className: found?.class_id ? getClassName(found.class_id) : "-",
+    };
+  }
+
+  function getAssignmentTitle(asgId) {
+    return assignments.find((a) => String(a.id) === String(asgId))?.title || "Tugas";
+  }
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6">
+    <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-emerald-700">
+          <div className="flex flex-wrap items-center gap-3 text-sm font-medium text-emerald-700">
             <Link href="/" className="hover:underline">
               ← Beranda
             </Link>
             <span>/</span>
-            <Link href="/ruang-belajar" className="hover:underline">
-              Ruang Pembelajaran
+            <Link href="/siswa" className="hover:underline">
+              Portal Siswa
             </Link>
             <span>/</span>
-            <Link href="/literasi" className="hover:underline">
-              Kumpulan Literasi
+            <Link href="/admin" className="hover:underline">
+              Portal Admin
             </Link>
           </div>
-          <h1 className="mt-1 text-2xl font-bold text-slate-900 sm:text-3xl">
-            Ruang & Direktori Guru — {school.school_name}
+          <h1 className="mt-1 text-2xl font-bold text-slate-900">
+            Ruang Kerja Guru — {school.school_name}
           </h1>
-          <p className="mt-1 text-xs text-slate-600 sm:text-sm">
-            Pilih profil guru untuk masuk ke ruang materi, penilaian tugas, rekap nilai, dan absensi.
+          <p className="mt-1 text-xs text-slate-600">
+            Guru aktif:{" "}
+            <strong>
+              {activeTeacher
+                ? `${activeTeacher.full_name} (${activeTeacher.subject || "Mapel"})`
+                : "Belum dipilih"}
+            </strong>
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {queueCount > 0 && (
-            <button
-              type="button"
-              onClick={handleFlushQueue}
-              disabled={loading}
-              className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700"
-            >
-              Kirim Ulang Antrean ({queueCount})
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => loadGuruDirectory(true)}
-            disabled={loading}
-            className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+        <div className="flex items-center gap-2">
+          <label className="text-xs font-semibold text-slate-600">
+            Akun Guru:
+          </label>
+          <select
+            value={selectedTeacherId}
+            onChange={(e) => setSelectedTeacherId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
           >
-            Sync Ulang
-          </button>
+            {teachers.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.full_name} {t.subject ? `— ${t.subject}` : ""}
+              </option>
+            ))}
+            {teachers.length === 0 && (
+              <option value="">Belum ada data guru</option>
+            )}
+          </select>
         </div>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">
-        <strong>Status:</strong> {statusMessage}
-      </div>
+      <SyncStatusBanner
+        statusMessage={statusMessage}
+        queueItems={queueItems}
+        loading={loading}
+        onSyncNow={() => loadGuruData(true)}
+        onFlushQueue={handleFlushQueue}
+        onClearQueue={handleClearQueue}
+      />
 
-      {canManage && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <h2 className="text-lg font-bold text-slate-900">
-            Tambah Guru / Akun Pengajar Baru
-          </h2>
-          <form
-            onSubmit={handleCreateTeacher}
-            className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5"
-          >
-            <input
-              type="text"
-              placeholder="Nama Lengkap & Gelar"
-              value={form.full_name}
-              onChange={(e) => setForm({ ...form, full_name: e.target.value })}
-              required
-              className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm lg:col-span-2"
-            />
-            <input
-              type="text"
-              placeholder="Mata Pelajaran"
-              value={form.subject}
-              onChange={(e) => setForm({ ...form, subject: e.target.value })}
-              className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-            />
-            <input
-              type="email"
-              placeholder="Gmail Guru (notifikasi)"
-              value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
-              className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-            />
-            <input
-              type="password"
-              placeholder="Password (default: guru123)"
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-            />
-            <input
-              type="text"
-              placeholder="NIP / NUPTK (opsional)"
-              value={form.nip}
-              onChange={(e) => setForm({ ...form, nip: e.target.value })}
-              className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm sm:col-span-2"
-            />
-            <div className="sm:col-span-2 lg:col-span-3 flex items-center">
-              <button
-                type="submit"
-                disabled={loading}
-                className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-              >
-                + Tambah Guru
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-bold text-slate-900">
-            Daftar Guru Pengajar ({filteredTeachers.length})
-          </h2>
+      <section className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-3">
+        <div className="sm:col-span-2">
+          <label className="block text-xs font-bold text-slate-700">
+            Cari Siswa / NIS / Judul Tugas
+          </label>
           <input
-            type="search"
-            placeholder="Cari nama guru, mapel, atau Gmail..."
+            type="text"
+            placeholder="Ketik nama siswa, NIS, atau judul tugas..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs sm:w-72 sm:text-sm"
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
           />
         </div>
+        <div>
+          <label className="block text-xs font-bold text-slate-700">
+            Filter Kelas / Rombel
+          </label>
+          <select
+            value={selectedClassFilter}
+            onChange={(e) => setSelectedClassFilter(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+          >
+            <option value="ALL">Semua Kelas ({classes.length})</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>
+                Kelas {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </section>
 
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {filteredTeachers.map((tch) => {
-            const teacherSlug = tch.slug || slugify(tch.full_name) || tch.id;
-            const totalMateri = assignments.filter(
-              (a) => a.teacher_id === tch.id
-            ).length;
+      <section className="grid gap-6 lg:grid-cols-3">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-1">
+          <h2 className="text-lg font-bold text-slate-900">Buat Tugas Baru</h2>
+          <form onSubmit={handleCreateAssignment} className="mt-4 space-y-3">
+            <input
+              type="text"
+              placeholder="Judul Tugas"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+            <input
+              type="text"
+              placeholder="Mata Pelajaran (contoh: PJOK)"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+            <select
+              value={classId}
+              onChange={(e) => setClassId(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="">Semua Kelas / Semua Siswa</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Kelas {c.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+            <textarea
+              rows={3}
+              placeholder="Instruksi atau rincian tugas..."
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              Publikasikan Tugas
+            </button>
+          </form>
 
-            return (
-              <article
-                key={tch.id}
-                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="rounded-full bg-blue-50 px-3 py-0.5 text-xs font-bold text-blue-900">
-                      {tch.subject || "Mata Pelajaran"}
+          <div className="mt-6 border-t border-slate-100 pt-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Daftar Tugas ({filteredAssignments.length})
+            </h3>
+            <ul className="mt-2 space-y-2 text-xs">
+              {filteredAssignments.map((asg) => (
+                <li
+                  key={asg.id}
+                  className="rounded-xl border border-slate-200 p-3 text-slate-700"
+                >
+                  <p className="font-bold text-slate-900">{asg.title}</p>
+                  <p className="mt-0.5 text-slate-500">
+                    {asg.subject || "Mapel"} • {getClassName(asg.class_id)}
+                  </p>
+                </li>
+              ))}
+              {filteredAssignments.length === 0 && (
+                <li className="text-slate-500">Belum ada tugas yang cocok.</li>
+              )}
+            </ul>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2">
+          <h2 className="text-lg font-bold text-slate-900">
+            Pemeriksaan & Penilaian Kiriman Siswa ({filteredSubmissions.length})
+          </h2>
+
+          <div className="mt-4 space-y-4">
+            {filteredSubmissions.map((sub) => {
+              const stdInfo = getStudentInfo(sub.student_id);
+              const draft = gradeDrafts[sub.id] || {
+                score:
+                  sub.score !== null && sub.score !== undefined
+                    ? String(sub.score)
+                    : "",
+                feedback: sub.feedback || "",
+              };
+
+              return (
+                <article
+                  key={sub.id}
+                  className="space-y-3 rounded-2xl border border-slate-200 p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        {stdInfo.name}{" "}
+                        <span className="font-normal text-slate-500">
+                          (NIS: {stdInfo.nis} • Kelas {stdInfo.className})
+                        </span>
+                      </p>
+                      <p className="text-slate-600">
+                        Tugas: <strong>{getAssignmentTitle(sub.assignment_id)}</strong>
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-emerald-50 px-3 py-1 font-bold text-emerald-800">
+                      Nilai saat ini:{" "}
+                      {sub.score !== null && sub.score !== undefined
+                        ? sub.score
+                        : "-"}
                     </span>
-                    {canManage && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteTeacher(tch.id)}
-                        className="text-xs font-semibold text-rose-600 hover:underline"
-                      >
-                        Hapus
-                      </button>
-                    )}
                   </div>
 
-                  <h3 className="mt-2.5 text-lg font-bold text-slate-900">
-                    {tch.full_name}
-                  </h3>
-                  {tch.nip && (
-                    <p className="mt-0.5 text-xs text-slate-500">NIP: {tch.nip}</p>
-                  )}
-                  {tch.email && (
-                    <p className="mt-0.5 text-xs text-slate-600 break-all">
-                      Gmail: {tch.email}
+                  {sub.notes && (
+                    <p className="rounded-lg bg-slate-50 p-2.5 text-slate-700">
+                      <strong>Catatan/Jawaban Siswa:</strong> {sub.notes}
                     </p>
                   )}
-                  <p className="mt-2 text-xs font-semibold text-emerald-700">
-                    Materi / Tugas Diunggah: {totalMateri}
-                  </p>
-                </div>
 
-                <div className="mt-4 border-t border-slate-100 pt-3">
-                  <Link
-                    href={`/guru/${encodeURIComponent(teacherSlug)}`}
-                    className="inline-block rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-                  >
-                    Buka Ruang Guru →
-                  </Link>
-                </div>
-              </article>
-            );
-          })}
+                  {sub.file_url && (
+                    <p>
+                      <strong>Lampiran/Foto:</strong>{" "}
+                      <a
+                        href={
+                          sub.file_url.startsWith("http")
+                            ? sub.file_url
+                            : `https://${sub.file_url}`
+                        }
+                        target="_blank"
+                        rel="noreferrer"
+                        className="break-all font-semibold text-emerald-700 underline"
+                      >
+                        {sub.file_url}
+                      </a>
+                    </p>
+                  )}
 
-          {filteredTeachers.length === 0 && (
-            <div className="col-span-full rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-              Belum ada data guru yang ditampilkan.
-            </div>
-          )}
+                  <div className="grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-4">
+                    <input
+                      type="text"
+                      placeholder="Nilai (0-100)"
+                      value={draft.score}
+                      onChange={(e) =>
+                        handleDraftChange(sub.id, "score", e.target.value)
+                      }
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Feedback / catatan guru..."
+                      value={draft.feedback}
+                      onChange={(e) =>
+                        handleDraftChange(sub.id, "feedback", e.target.value)
+                      }
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 sm:col-span-2"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveGrade(sub.id)}
+                      disabled={loading}
+                      className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Simpan Nilai
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+
+            {filteredSubmissions.length === 0 && (
+              <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+                Belum ada kiriman tugas siswa yang sesuai filter.
+              </div>
+            )}
+          </div>
         </div>
       </section>
     </main>
