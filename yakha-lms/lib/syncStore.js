@@ -3,6 +3,33 @@ import { sanitizePayload } from "./lmsSchema";
 
 const QUEUE_KEY = "yakha_lms_queue_v1";
 
+// Pengaman agar request ke Supabase tidak memicu ERR_INSUFFICIENT_RESOURCES
+const inflightPulls = new Map();
+const lastPullAt = new Map();
+const MAX_CONCURRENT_PULLS = 3;
+const PULL_COOLDOWN_MS = 3000;
+let activePulls = 0;
+const pullWaiters = [];
+
+function acquirePullSlot() {
+  if (activePulls < MAX_CONCURRENT_PULLS) {
+    activePulls += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    pullWaiters.push(() => {
+      activePulls += 1;
+      resolve();
+    });
+  });
+}
+
+function releasePullSlot() {
+  activePulls = Math.max(0, activePulls - 1);
+  const next = pullWaiters.shift();
+  if (next) next();
+}
+
 function dataKey(table) {
   return `yakha_lms_data_${table}_v1`;
 }
@@ -68,26 +95,54 @@ function enqueueOperation(op, lastError = "") {
   setQueue(current);
 }
 
-export async function syncPull(table, orderBy = "created_at", ascending = false) {
+export async function syncPull(
+  table,
+  orderBy = "created_at",
+  ascending = false,
+  { force = false } = {}
+) {
   const cached = getLocalRows(table);
   if (!supabase) return cached;
 
-  try {
-    let query = supabase.from(table).select("*");
-    if (orderBy) {
-      query = query.order(orderBy, { ascending });
-    }
-    const { data, error } = await query;
-    if (error) {
-      throw new Error(`Gagal menarik data ${table} dari Supabase: ${error.message}`);
-    }
-    const rows = Array.isArray(data) ? data : [];
-    setLocalRows(table, rows);
-    return rows;
-  } catch (err) {
-    if (cached.length > 0) return cached;
-    throw err;
+  const key = `${table}::${orderBy || ""}::${ascending ? "1" : "0"}`;
+
+  // Jika request yang sama sedang berjalan, tunggu hasilnya saja (tidak tembak ulang)
+  if (inflightPulls.has(key)) {
+    return inflightPulls.get(key);
   }
+
+  // Jika baru saja sukses ditarik dalam 3 detik terakhir dan tidak dipaksa refresh, pakai cache lokal
+  const lastTime = lastPullAt.get(key) || 0;
+  if (!force && cached.length > 0 && Date.now() - lastTime < PULL_COOLDOWN_MS) {
+    return cached;
+  }
+
+  const task = (async () => {
+    await acquirePullSlot();
+    try {
+      let query = supabase.from(table).select("*");
+      if (orderBy) {
+        query = query.order(orderBy, { ascending });
+      }
+      const { data, error } = await query;
+      if (error) {
+        throw new Error(`Gagal menarik data ${table} dari Supabase: ${error.message}`);
+      }
+      const rows = Array.isArray(data) ? data : [];
+      setLocalRows(table, rows);
+      lastPullAt.set(key, Date.now());
+      return rows;
+    } catch (err) {
+      if (cached.length > 0) return cached;
+      throw err;
+    } finally {
+      releasePullSlot();
+      inflightPulls.delete(key);
+    }
+  })();
+
+  inflightPulls.set(key, task);
+  return task;
 }
 
 export async function syncCreate(table, rawPayload) {
@@ -139,6 +194,7 @@ export async function syncCreate(table, rawPayload) {
     ...currentLocal.filter((r) => r.id !== optimisticRow.id && r.id !== savedRow.id),
   ];
   setLocalRows(table, updatedLocal);
+  lastPullAt.delete(`${table}::created_at::0`);
   return savedRow;
 }
 
@@ -184,6 +240,7 @@ export async function syncUpdate(table, id, rawPatch) {
   const savedRow = data || optimisticRow;
   const finalList = optimisticList.map((row) => (row.id === id ? savedRow : row));
   setLocalRows(table, finalList);
+  lastPullAt.delete(`${table}::created_at::0`);
   return savedRow;
 }
 
@@ -212,6 +269,7 @@ export async function syncDelete(table, id) {
     );
     throw new Error(`Gagal hapus ${table} di Supabase (${error.message}). Masuk antrean lokal.`);
   }
+  lastPullAt.delete(`${table}::created_at::0`);
 }
 
 export async function syncFlushQueue() {
