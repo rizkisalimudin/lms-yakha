@@ -1,4 +1,3 @@
-import { supabase } from "./supabaseClient";
 import { sanitizePayload } from "./lmsSchema";
 
 const QUEUE_KEY = "yakha_lms_queue_v1";
@@ -84,7 +83,7 @@ function setQueue(items) {
   try {
     window.localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
   } catch {
-    // Abaikan jika gagal menulis antrean
+    // Abaikan
   }
 }
 
@@ -102,6 +101,22 @@ function enqueueOperation(op, lastError = "") {
   setQueue(current);
 }
 
+async function apiRequest(url, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+    cache: "no-store",
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `HTTP ${res.status}`);
+  }
+  return json;
+}
+
 export async function syncPull(
   table,
   orderBy = "created_at",
@@ -110,8 +125,6 @@ export async function syncPull(
 ) {
   const force = Boolean(options?.force);
   const cached = getLocalRows(table);
-  if (!supabase) return cached;
-
   const key = `${table}::${orderBy || ""}::${ascending ? "1" : "0"}`;
 
   if (inflightPulls.has(key)) {
@@ -126,21 +139,18 @@ export async function syncPull(
   const task = (async () => {
     await acquirePullSlot();
     try {
-      let query = supabase.from(table).select("*");
-      if (orderBy) {
-        query = query.order(orderBy, { ascending });
-      }
-      const { data, error } = await query;
-      if (error) {
-        throw new Error(`Gagal menarik data ${table} dari Supabase: ${error.message}`);
-      }
-      const rows = Array.isArray(data) ? data : [];
+      const qs = new URLSearchParams({ table });
+      if (orderBy) qs.set("orderBy", orderBy);
+      if (ascending) qs.set("ascending", "true");
+
+      const json = await apiRequest(`/api/sync?${qs.toString()}`);
+      const rows = Array.isArray(json?.data) ? json.data : [];
       setLocalRows(table, rows);
       lastPullAt.set(key, Date.now());
       return rows;
     } catch (err) {
       if (cached.length > 0) return cached;
-      throw err;
+      throw new Error(`Gagal menarik data ${table}: ${err?.message || "Error"}`);
     } finally {
       releasePullSlot();
       inflightPulls.delete(key);
@@ -166,42 +176,27 @@ export async function syncCreate(table, rawPayload) {
   setLocalRows(table, [optimisticRow, ...currentLocal]);
   invalidateTableCooldown(table);
 
-  if (!supabase) {
-    enqueueOperation(
-      { action: "create", table, payload: optimisticRow },
-      "Supabase belum terkonfigurasi"
-    );
-    throw new Error(
-      `Supabase belum terkonfigurasi. Data ${table} disimpan ke Local Storage & antrean.`
-    );
-  }
-
   const insertBody = { ...payload };
   if (String(insertBody.id || "").startsWith("tmp-")) {
     delete insertBody.id;
   }
 
-  const { data, error } = await supabase
-    .from(table)
-    .insert(insertBody)
-    .select()
-    .single();
-
-  if (error) {
-    enqueueOperation(
-      { action: "create", table, payload: insertBody },
-      error.message
-    );
-    throw new Error(`Gagal simpan ${table} ke Supabase (${error.message}). Masuk antrean lokal.`);
+  try {
+    const json = await apiRequest("/api/sync", {
+      method: "POST",
+      body: JSON.stringify({ table, payload: insertBody }),
+    });
+    const savedRow = json?.data || optimisticRow;
+    const updatedLocal = [
+      savedRow,
+      ...currentLocal.filter((r) => r.id !== optimisticRow.id && r.id !== savedRow.id),
+    ];
+    setLocalRows(table, updatedLocal);
+    return savedRow;
+  } catch (err) {
+    enqueueOperation({ action: "create", table, payload: insertBody }, err?.message);
+    throw new Error(`Gagal simpan ${table} (${err?.message}). Masuk antrean lokal.`);
   }
-
-  const savedRow = data || optimisticRow;
-  const updatedLocal = [
-    savedRow,
-    ...currentLocal.filter((r) => r.id !== optimisticRow.id && r.id !== savedRow.id),
-  ];
-  setLocalRows(table, updatedLocal);
-  return savedRow;
 }
 
 export async function syncUpdate(table, id, rawPatch) {
@@ -219,35 +214,19 @@ export async function syncUpdate(table, id, rawPatch) {
 
   const optimisticRow = optimisticList.find((r) => r.id === id) || { id, ...patch };
 
-  if (!supabase) {
-    enqueueOperation(
-      { action: "update", table, id, payload: patch },
-      "Supabase belum terkonfigurasi"
-    );
-    throw new Error(
-      `Supabase belum terkonfigurasi. Perubahan ${table} disimpan ke Local Storage & antrean.`
-    );
+  try {
+    const json = await apiRequest("/api/sync", {
+      method: "PATCH",
+      body: JSON.stringify({ table, id, payload: patch }),
+    });
+    const savedRow = json?.data || optimisticRow;
+    const finalList = optimisticList.map((row) => (row.id === id ? savedRow : row));
+    setLocalRows(table, finalList);
+    return savedRow;
+  } catch (err) {
+    enqueueOperation({ action: "update", table, id, payload: patch }, err?.message);
+    throw new Error(`Gagal update ${table} (${err?.message}). Masuk antrean lokal.`);
   }
-
-  const { data, error } = await supabase
-    .from(table)
-    .update(patch)
-    .eq("id", id)
-    .select()
-    .maybeSingle();
-
-  if (error) {
-    enqueueOperation(
-      { action: "update", table, id, payload: patch },
-      error.message
-    );
-    throw new Error(`Gagal update ${table} di Supabase (${error.message}). Masuk antrean lokal.`);
-  }
-
-  const savedRow = data || optimisticRow;
-  const finalList = optimisticList.map((row) => (row.id === id ? savedRow : row));
-  setLocalRows(table, finalList);
-  return savedRow;
 }
 
 export async function syncDelete(table, id) {
@@ -258,27 +237,21 @@ export async function syncDelete(table, id) {
   );
   invalidateTableCooldown(table);
 
-  if (!supabase) {
-    enqueueOperation(
-      { action: "delete", table, id },
-      "Supabase belum terkonfigurasi"
-    );
-    throw new Error(
-      `Supabase belum terkonfigurasi. Hapus ${table} dicatat di Local Storage & antrean.`
-    );
-  }
-
-  const { error } = await supabase.from(table).delete().eq("id", id);
-  if (error) {
-    enqueueOperation({ action: "delete", table, id }, error.message);
-    throw new Error(`Gagal hapus ${table} di Supabase (${error.message}). Masuk antrean lokal.`);
+  try {
+    await apiRequest("/api/sync", {
+      method: "DELETE",
+      body: JSON.stringify({ table, id }),
+    });
+  } catch (err) {
+    enqueueOperation({ action: "delete", table, id }, err?.message);
+    throw new Error(`Gagal hapus ${table} (${err?.message}). Masuk antrean lokal.`);
   }
 }
 
 export async function syncFlushQueue() {
   const queue = getQueue();
-  if (!supabase || queue.length === 0) {
-    return { flushed: 0, remaining: queue.length };
+  if (queue.length === 0) {
+    return { flushed: 0, remaining: 0 };
   }
 
   let flushed = 0;
@@ -288,21 +261,22 @@ export async function syncFlushQueue() {
     try {
       if (item.action === "create") {
         const clean = sanitizePayload(item.table, item.payload || {});
-        if (!clean.id || String(clean.id).startsWith("tmp-")) {
-          delete clean.id;
-        }
-        const { error } = await supabase.from(item.table).insert(clean);
-        if (error) throw error;
+        if (!clean.id || String(clean.id).startsWith("tmp-")) delete clean.id;
+        await apiRequest("/api/sync", {
+          method: "POST",
+          body: JSON.stringify({ table: item.table, payload: clean }),
+        });
       } else if (item.action === "update" && item.id) {
         const clean = sanitizePayload(item.table, item.payload || {});
-        const { error } = await supabase
-          .from(item.table)
-          .update(clean)
-          .eq("id", item.id);
-        if (error) throw error;
+        await apiRequest("/api/sync", {
+          method: "PATCH",
+          body: JSON.stringify({ table: item.table, id: item.id, payload: clean }),
+        });
       } else if (item.action === "delete" && item.id) {
-        const { error } = await supabase.from(item.table).delete().eq("id", item.id);
-        if (error) throw error;
+        await apiRequest("/api/sync", {
+          method: "DELETE",
+          body: JSON.stringify({ table: item.table, id: item.id }),
+        });
       }
       invalidateTableCooldown(item.table);
       flushed += 1;
