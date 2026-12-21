@@ -1,8 +1,5 @@
 "use client";
 
-import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "./lmsSchema";
-import { getLocalRows, syncPull } from "./syncStore";
-
 export const SESSION_STORAGE_KEY = "yakha_lms_session_v1";
 export const SESSION_KEY = SESSION_STORAGE_KEY;
 export const SESSION_EVENT = "yakha-session-change";
@@ -45,13 +42,24 @@ function emitSessionEvent(detail) {
   }
 }
 
-export function clearActiveSession() {
+function clearLocalSessionOnly() {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(SESSION_STORAGE_KEY);
     emitSessionEvent(null);
   } catch {
     // Abaikan error storage
+  }
+}
+
+export function clearActiveSession() {
+  clearLocalSessionOnly();
+  if (typeof window !== "undefined") {
+    void fetch("/api/auth/login", {
+      method: "DELETE",
+      credentials: "same-origin",
+      cache: "no-store",
+    }).catch(() => {});
   }
 }
 
@@ -88,8 +96,7 @@ export function getActiveSession({ touchActivity = true } = {}) {
 
     const nowMs = Date.now();
     if (isSessionExpired(parsed, nowMs)) {
-      window.localStorage.removeItem(SESSION_STORAGE_KEY);
-      emitSessionEvent(null);
+      clearActiveSession();
       return null;
     }
 
@@ -141,20 +148,9 @@ export function isRoleAllowed(role, allowedRoles) {
   return allowedRoles.map(normalizeRole).includes(normalized);
 }
 
-async function pullFreshOrLocal(table, orderBy = "created_at", ascending = false) {
-  try {
-    const rows = await syncPull(table, orderBy, ascending, { force: true });
-    if (Array.isArray(rows) && rows.length > 0) return rows;
-  } catch {
-    // Fallback ke cache lokal
-  }
-  return getLocalRows(table);
-}
-
 /**
- * Autentikasi ketat:
- * - Tidak ada auto-create siswa di halaman login (pendaftaran/impor wajib lewat Admin).
- * - Password wajib diisi untuk semua peran.
+ * Autentikasi ketat melalui server (/api/auth/login) agar cookie HttpOnly terpasang.
+ * Tidak ada auto-create siswa di form login publik.
  */
 export async function authenticateRole({ role, username, password }) {
   const normalizedRole = normalizeRole(role);
@@ -166,94 +162,22 @@ export async function authenticateRole({ role, username, password }) {
     throw new Error("Identitas/username dan password wajib diisi.");
   }
 
-  if (normalizedRole === "admin") {
-    const settingsRows = await pullFreshOrLocal(TABLES.schoolSettings, null, false);
-    const cfg =
-      settingsRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) ||
-      settingsRows[0] ||
-      DEFAULT_SCHOOL_SETTINGS;
-
-    const expectedUser = String(
-      cfg.admin_username || DEFAULT_SCHOOL_SETTINGS.admin_username
-    ).trim();
-    const expectedPass = String(
-      cfg.admin_password || DEFAULT_SCHOOL_SETTINGS.admin_password
-    ).trim();
-
-    if (
-      cleanUser.toLowerCase() === expectedUser.toLowerCase() &&
-      cleanPass === expectedPass
-    ) {
-      return setActiveSession({
-        id: cfg.id || DEFAULT_SCHOOL_SETTINGS.id,
-        role: "admin",
-        username: expectedUser,
-        identifier: expectedUser,
-        displayName: "Administrator Sekolah",
-      });
-    }
-    throw new Error("Username atau password Admin tidak sesuai.");
-  }
-
-  if (normalizedRole === "guru") {
-    const teacherRows = await pullFreshOrLocal(TABLES.teachers, "created_at", false);
-    const inputLower = cleanUser.toLowerCase();
-
-    const matched = teacherRows.find((t) => {
-      const email = String(t.email || "").trim().toLowerCase();
-      const nip = String(t.nip || "").trim().toLowerCase();
-      const nama = String(t.full_name || "").trim().toLowerCase();
-      return email === inputLower || (nip && nip === inputLower) || nama === inputLower;
-    });
-
-    if (!matched) {
-      throw new Error(
-        "Akun guru belum terdaftar. Silakan hubungi Admin untuk mendaftarkan akun."
-      );
-    }
-
-    const savedPass = String(matched.password || "").trim();
-    if (!savedPass || cleanPass !== savedPass) {
-      throw new Error("Password akun guru tidak sesuai.");
-    }
-
-    return setActiveSession({
-      id: matched.id,
-      role: "guru",
-      email: matched.email || "",
-      slug: matched.slug || matched.id,
-      subject: matched.subject || "",
-      identifier: matched.email || matched.nip || matched.full_name,
-      displayName: matched.full_name || "Guru",
-    });
-  }
-
-  const studentRows = await pullFreshOrLocal(TABLES.students, "created_at", false);
-  const inputLower = cleanUser.toLowerCase();
-
-  const matchedStudent = studentRows.find((s) => {
-    const nis = String(s.nis || "").trim().toLowerCase();
-    const id = String(s.id || "").trim().toLowerCase();
-    return nis === inputLower || (id && id === inputLower);
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      role: normalizedRole,
+      username: cleanUser,
+      password: cleanPass,
+    }),
   });
 
-  if (!matchedStudent) {
-    throw new Error(
-      "NIS/ID siswa tidak terdaftar. Minta Admin menambahkan data siswa terlebih dahulu."
-    );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.session) {
+    throw new Error(data?.error || "Login gagal.");
   }
 
-  const savedPass = String(matchedStudent.password || "").trim();
-  if (!savedPass || cleanPass !== savedPass) {
-    throw new Error("Password akun siswa tidak sesuai.");
-  }
-
-  return setActiveSession({
-    id: matchedStudent.id,
-    role: "siswa",
-    nis: matchedStudent.nis || cleanUser,
-    class_id: matchedStudent.class_id || "",
-    identifier: matchedStudent.nis || matchedStudent.id,
-    displayName: matchedStudent.full_name || `Siswa ${cleanUser}`,
-  });
+  return setActiveSession(data.session);
 }
