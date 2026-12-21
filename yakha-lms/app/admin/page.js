@@ -110,6 +110,8 @@ export default function AdminPage() {
   const didMountRef = useRef(false);
 
   const [session, setSession] = useState(null);
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+
   const [schoolForm, setSchoolForm] = useState(() =>
     sanitizeSchoolForm(DEFAULT_SCHOOL_SETTINGS)
   );
@@ -487,17 +489,22 @@ export default function AdminPage() {
     setDeletingRombel(true);
     let deletedCount = 0;
     let queuedCount = 0;
+    const deletedIds = new Set();
 
     for (const std of targets) {
       try {
         await syncDelete(TABLES.students, std.id);
         deletedCount += 1;
+        deletedIds.add(std.id);
       } catch {
         queuedCount += 1;
+        deletedIds.add(std.id);
       }
     }
 
-    setStudents(getLocalRows(TABLES.students));
+    if (deletedIds.size > 0) {
+      setStudents((prev) => prev.filter((s) => !deletedIds.has(s.id)));
+    }
     setQueueItems(getQueue());
     setDeletingRombel(false);
     setStatusMessage(
@@ -557,6 +564,7 @@ export default function AdminPage() {
     let successCount = 0;
     let skippedCount = 0;
     let failCount = 0;
+    const createdRows = [];
 
     for (const item of importResult.rows) {
       const cleanNis = String(item.nis || "").trim();
@@ -573,7 +581,7 @@ export default function AdminPage() {
           class_id: targetClassId,
           password: item.password || "siswa123",
         });
-        setStudents((prev) => [created, ...prev]);
+        createdRows.push(created);
         if (nisKey) existingNisSet.add(nisKey);
         successCount += 1;
       } catch {
@@ -581,6 +589,9 @@ export default function AdminPage() {
       }
     }
 
+    if (createdRows.length > 0) {
+      setStudents((prev) => [...createdRows, ...prev]);
+    }
     setImporting(false);
     setQueueItems(getQueue());
     setImportResult(null);
@@ -662,10 +673,7 @@ export default function AdminPage() {
     return classes.find((c) => c.id === classId)?.name || "Tanpa Rombel";
   }
 
-  const canManageAdmin =
-    session?.role === "admin" ||
-    session?.role === "tendik" ||
-    session?.role === "staff";
+  const canManageAdmin = session?.role === "admin";
 
   const tq = tendikSearch.trim().toLowerCase();
   const filteredTendik = tendikList.filter((item) => {
@@ -684,7 +692,7 @@ export default function AdminPage() {
   });
 
   return (
-    <AuthGate requireAuth allowedRoles={["admin", "tendik", "staff"]}>
+    <AuthGate requireAuth allowedRoles={["admin"]}>
       <main className="mx-auto max-w-6xl space-y-8 px-4 py-8">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
@@ -738,7 +746,7 @@ export default function AdminPage() {
             </span>
             {!canManageAdmin && (
               <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-bold text-amber-900">
-                Mode lihat saja (bukan sesi admin/staf)
+                Mode lihat saja (bukan sesi admin)
               </span>
             )}
           </div>
@@ -805,15 +813,25 @@ export default function AdminPage() {
               }
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
-            <input
-              type="text"
-              placeholder="Password Admin"
-              value={schoolForm.admin_password}
-              onChange={(e) =>
-                setSchoolForm({ ...schoolForm, admin_password: e.target.value })
-              }
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
+
+            <div className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5">
+              <input
+                type={showAdminPassword ? "text" : "password"}
+                placeholder="Password Admin"
+                value={schoolForm.admin_password}
+                onChange={(e) =>
+                  setSchoolForm({ ...schoolForm, admin_password: e.target.value })
+                }
+                className="w-full bg-transparent text-sm outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowAdminPassword((v) => !v)}
+                className="shrink-0 rounded px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                {showAdminPassword ? "Sembunyi" : "Lihat"}
+              </button>
+            </div>
 
             <textarea
               rows={2}
@@ -867,12 +885,6 @@ export default function AdminPage() {
                   </option>
                 ))}
               </select>
-              {classes.length === 0 && (
-                <p className="mt-1 text-xs text-slate-500">
-                  Belum ada rombel: siswa tetap bisa diimpor lalu dikaitkan ke
-                  rombel kapan saja.
-                </p>
-              )}
             </div>
 
             <div>
@@ -1080,7 +1092,7 @@ export default function AdminPage() {
                   className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
                 <input
-                  type="text"
+                  type="password"
                   placeholder="Password Guru (default: guru123)"
                   value={teacherForm.password}
                   onChange={(e) =>
@@ -1188,7 +1200,7 @@ export default function AdminPage() {
                   ))}
                 </select>
                 <input
-                  type="text"
+                  type="password"
                   placeholder="Password (default: siswa123)"
                   value={studentForm.password}
                   onChange={(e) =>
@@ -1206,7 +1218,6 @@ export default function AdminPage() {
               </form>
             )}
 
-            {/* HAPUS SELURUH SISWA PER ROMBEL */}
             {canManageAdmin && (
               <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-rose-100 bg-rose-50/50 p-3">
                 <select
@@ -1244,7 +1255,6 @@ export default function AdminPage() {
               </div>
             )}
 
-            {/* DAFTAR SISWA + HAPUS PER SISWA */}
             <ul className="mt-4 max-h-60 divide-y divide-slate-100 overflow-y-auto text-sm">
               {students.map((s) => (
                 <li

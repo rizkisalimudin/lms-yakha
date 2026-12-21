@@ -1,7 +1,7 @@
 "use client";
 
 import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "./lmsSchema";
-import { getLocalRows, syncCreate, syncPull } from "./syncStore";
+import { getLocalRows, syncPull } from "./syncStore";
 
 export const SESSION_STORAGE_KEY = "yakha_lms_session_v1";
 export const SESSION_KEY = SESSION_STORAGE_KEY;
@@ -152,27 +152,21 @@ async function pullFreshOrLocal(table, orderBy = "created_at", ascending = false
 }
 
 /**
- * Autentikasi terpadu Admin / Guru / Siswa.
- * - Admin: cocokkan ke school_settings (fallback DEFAULT_SCHOOL_SETTINGS).
- * - Guru: cocokkan ke teachers (email / nip / full_name). Jika belum ada & password "guru123" diberikan, bisa auto-sync ke DB opsional (dimatikan default agar tidak sembarang).
- * - Siswa: cocokkan ke students (nis / id). Jika belum ada dan pakai password default "siswa123", otomatis buatkan record siswa baru & sync ke Supabase.
+ * Autentikasi ketat:
+ * - Tidak ada auto-create siswa di halaman login (pendaftaran/impor wajib lewat Admin).
+ * - Password wajib diisi untuk semua peran.
  */
-export async function authenticateRole({
-  role,
-  username,
-  password,
-  allowAutoCreateStudent = true,
-}) {
+export async function authenticateRole({ role, username, password }) {
   const normalizedRole = normalizeRole(role);
   const cleanUser = String(username || "").trim();
   const cleanPass = String(password || "").trim();
 
   if (!normalizedRole) throw new Error("Peran akun tidak valid.");
-  if (!cleanUser) throw new Error("Username / identitas wajib diisi.");
+  if (!cleanUser || !cleanPass) {
+    throw new Error("Identitas/username dan password wajib diisi.");
+  }
 
   if (normalizedRole === "admin") {
-    if (!cleanPass) throw new Error("Password Admin wajib diisi.");
-
     const settingsRows = await pullFreshOrLocal(TABLES.schoolSettings, null, false);
     const cfg =
       settingsRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) ||
@@ -214,12 +208,12 @@ export async function authenticateRole({
 
     if (!matched) {
       throw new Error(
-        `Akun guru "${cleanUser}" belum terdaftar di database. Daftarkan dulu di Portal Admin.`
+        "Akun guru belum terdaftar. Silakan hubungi Admin untuk mendaftarkan akun."
       );
     }
 
-    const savedPass = String(matched.password || "guru123").trim();
-    if (cleanPass !== savedPass) {
+    const savedPass = String(matched.password || "").trim();
+    if (!savedPass || cleanPass !== savedPass) {
       throw new Error("Password akun guru tidak sesuai.");
     }
 
@@ -237,38 +231,20 @@ export async function authenticateRole({
   const studentRows = await pullFreshOrLocal(TABLES.students, "created_at", false);
   const inputLower = cleanUser.toLowerCase();
 
-  let matchedStudent = studentRows.find((s) => {
+  const matchedStudent = studentRows.find((s) => {
     const nis = String(s.nis || "").trim().toLowerCase();
     const id = String(s.id || "").trim().toLowerCase();
     return nis === inputLower || (id && id === inputLower);
   });
 
-  if (!matchedStudent && allowAutoCreateStudent && cleanPass === "siswa123") {
-    try {
-      matchedStudent = await syncCreate(TABLES.students, {
-        nis: cleanUser,
-        full_name: `Siswa ${cleanUser}`,
-        password: "siswa123",
-        class_id: "",
-      });
-    } catch {
-      matchedStudent = {
-        id: `draft-${cleanUser}`,
-        nis: cleanUser,
-        full_name: `Siswa ${cleanUser}`,
-        class_id: "",
-      };
-    }
-  }
-
   if (!matchedStudent) {
     throw new Error(
-      `NIS/ID siswa "${cleanUser}" belum terdaftar. Gunakan password default siswa123 untuk auto-daftar atau tambahkan di Portal Admin.`
+      "NIS/ID siswa tidak terdaftar. Minta Admin menambahkan data siswa terlebih dahulu."
     );
   }
 
-  const savedPass = String(matchedStudent.password || "siswa123").trim();
-  if (cleanPass !== savedPass) {
+  const savedPass = String(matchedStudent.password || "").trim();
+  if (!savedPass || cleanPass !== savedPass) {
     throw new Error("Password akun siswa tidak sesuai.");
   }
 
