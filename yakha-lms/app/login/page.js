@@ -13,12 +13,17 @@ import {
 } from "@/lib/syncStore";
 import {
   findStudentByIdentifier,
-  getStudentDisplayName,
   getStudentWorkspaceHref,
 } from "@/lib/studentIdentity";
+import {
+  authenticateRole,
+  clearActiveSession,
+  getActiveSession,
+  getHomeHrefByRole,
+  subscribeYakhaSession,
+} from "@/lib/authSession";
 import SyncStatusBanner from "@/components/SyncStatusBanner";
 
-const SESSION_KEY = "yakha_lms_session_v1";
 const META_MARKERS = ["__YAKHA_META_V1__:", "YAKHA_META_V1__:"];
 
 function stripYakhaMeta(value, fallback = "") {
@@ -52,39 +57,22 @@ function sanitizeSchoolConfig(rawCfg = {}) {
   };
 }
 
-function readStoredSession() {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || !parsed.role) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 export default function LoginPage() {
   const router = useRouter();
 
   const [role, setRole] = useState("guru");
-  const [activeSession, setActiveSession] = useState(null);
+  const [activeSession, setActiveSessionState] = useState(null);
   const [school, setSchool] = useState(() =>
     sanitizeSchoolConfig(DEFAULT_SCHOOL_SETTINGS)
   );
-  const [teachers, setTeachers] = useState([]);
   const [students, setStudents] = useState([]);
 
-  // Field Admin
   const [adminUsername, setAdminUsername] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
 
-  // Field Guru
   const [teacherIdentifier, setTeacherIdentifier] = useState("");
   const [teacherPassword, setTeacherPassword] = useState("");
 
-  // Field Siswa
   const [studentIdentifier, setStudentIdentifier] = useState("");
   const [studentPassword, setStudentPassword] = useState("");
 
@@ -102,9 +90,8 @@ export default function LoginPage() {
     const errors = [];
 
     try {
-      const [cfgRes, tchRes, stdRes] = await Promise.allSettled([
+      const [cfgRes, stdRes] = await Promise.allSettled([
         syncPull(TABLES.schoolSettings, null, false),
-        syncPull(TABLES.teachers, "created_at", false),
         syncPull(TABLES.students, "created_at", false),
       ]);
 
@@ -115,12 +102,6 @@ export default function LoginPage() {
         if (cfg) setSchool(sanitizeSchoolConfig(cfg));
       } else {
         errors.push(cfgRes.reason?.message || "Gagal memuat pengaturan sekolah");
-      }
-
-      if (tchRes.status === "fulfilled") {
-        setTeachers(tchRes.value || []);
-      } else {
-        errors.push(tchRes.reason?.message || "Gagal memuat data guru");
       }
 
       if (stdRes.status === "fulfilled") {
@@ -146,70 +127,58 @@ export default function LoginPage() {
 
   useEffect(() => {
     let active = true;
-    const timer = setTimeout(() => {
-      if (!active) return;
-      const savedSession = readStoredSession();
-      setActiveSession(savedSession);
 
-      if (savedSession?.role) {
-        setRole(savedSession.role);
+    const syncSessionState = (saved) => {
+      if (!active) return;
+      setActiveSessionState(saved);
+      if (saved?.role) {
+        setRole(saved.role);
         setStatusMessage(
-          `Sudah masuk sebagai ${savedSession.role.toUpperCase()} (${
-            savedSession.displayName || savedSession.identifier || "-"
+          `Sudah masuk sebagai ${saved.role.toUpperCase()} (${
+            saved.displayName || saved.identifier || saved.username || "-"
           }).`
         );
       }
+    };
+
+    const timer = setTimeout(() => {
+      if (!active) return;
+      syncSessionState(getActiveSession({ touchActivity: false }));
 
       const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
         (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
       );
       if (cachedCfg) setSchool(sanitizeSchoolConfig(cachedCfg));
 
-      setTeachers(getLocalRows(TABLES.teachers));
       setStudents(getLocalRows(TABLES.students));
       setQueueItems(getQueue());
       void loadAuthSources(false);
     }, 0);
 
+    const unsubscribe = subscribeYakhaSession((updated) => {
+      syncSessionState(updated);
+    });
+
     return () => {
       active = false;
       clearTimeout(timer);
+      unsubscribe();
     };
   }, [loadAuthSources]);
 
-  function saveSession(sessionPayload) {
-    const fullSession = {
-      ...sessionPayload,
-      logged_at: new Date().toISOString(),
-    };
-    setActiveSession(fullSession);
-    if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(SESSION_KEY, JSON.stringify(fullSession));
-    } catch {
-      // Abaikan jika gagal menyimpan sesi lokal
-    }
-  }
-
   function handleLogout() {
-    setActiveSession(null);
+    clearActiveSession();
+    setActiveSessionState(null);
     setAdminUsername("");
     setAdminPassword("");
     setTeacherIdentifier("");
     setTeacherPassword("");
     setStudentIdentifier("");
     setStudentPassword("");
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.removeItem(SESSION_KEY);
-      } catch {
-        // Abaikan jika gagal menghapus sesi lokal
-      }
-    }
     setStatusMessage("Sudah keluar dari akun. Status saat ini: BELUM MASUK.");
   }
 
-  function handleAdminLogin(e) {
+  async function handleAdminLogin(e) {
     e.preventDefault();
     if (isLoggedIn) {
       setStatusMessage(
@@ -218,33 +187,27 @@ export default function LoginPage() {
       return;
     }
 
-    const expectedUser = String(
-      school.admin_username || DEFAULT_SCHOOL_SETTINGS.admin_username
-    ).trim();
-    const expectedPass = String(
-      school.admin_password || DEFAULT_SCHOOL_SETTINGS.admin_password
-    );
-
-    if (
-      adminUsername.trim() === expectedUser &&
-      adminPassword === expectedPass
-    ) {
-      saveSession({
+    setLoading(true);
+    try {
+      const session = await authenticateRole({
         role: "admin",
-        displayName: "Administrator Sekolah",
-        identifier: expectedUser,
+        username: adminUsername,
+        password: adminPassword,
       });
+      setActiveSessionState(session);
       setAdminUsername("");
       setAdminPassword("");
       setStatusMessage("Login Admin berhasil. Mengalihkan ke Portal Admin...");
-      router.push("/admin");
-      return;
+      router.replace("/admin");
+      router.refresh();
+    } catch (err) {
+      setStatusMessage(err.message);
+    } finally {
+      setLoading(false);
     }
-
-    setStatusMessage("Username atau password admin tidak sesuai.");
   }
 
-  function handleTeacherLogin(e) {
+  async function handleTeacherLogin(e) {
     e.preventDefault();
     if (isLoggedIn) {
       setStatusMessage(
@@ -253,88 +216,62 @@ export default function LoginPage() {
       return;
     }
 
-    const rawId = teacherIdentifier.trim().toLowerCase();
-    if (!rawId) return;
-
-    const matchedTeacher = teachers.find((t) => {
-      const email = String(t.email || "").trim().toLowerCase();
-      const nip = String(t.nip || "").trim().toLowerCase();
-      const nama = String(t.full_name || "").trim().toLowerCase();
-      return email === rawId || (nip && nip === rawId) || nama === rawId;
-    });
-
-    if (!matchedTeacher) {
-      setStatusMessage(
-        `Akun guru "${teacherIdentifier.trim()}" belum terdaftar di tabel guru.`
-      );
-      return;
-    }
-
-    const storedPassword = String(matchedTeacher.password || "").trim();
-    if (storedPassword !== "" && teacherPassword !== storedPassword) {
-      setStatusMessage("Password akun guru tidak sesuai.");
-      return;
-    }
-
-    saveSession({
-      role: "guru",
-      teacherId: matchedTeacher.id,
-      displayName: matchedTeacher.full_name,
-      identifier:
-        matchedTeacher.email || matchedTeacher.nip || matchedTeacher.full_name,
-    });
-    setTeacherIdentifier("");
-    setTeacherPassword("");
-    setStatusMessage(
-      `Login Guru (${matchedTeacher.full_name}) berhasil. Mengalihkan ke Ruang Guru...`
-    );
-    router.push("/guru");
-  }
-
-  function handleStudentLogin(e) {
-    e.preventDefault();
-    if (isLoggedIn) {
-      setStatusMessage(
-        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
-      );
-      return;
-    }
-
-    const rawCode = studentIdentifier.trim();
-    if (!rawCode) return;
-
-    const matchedStudent = findStudentByIdentifier(students, rawCode);
-
-    if (!matchedStudent) {
-      saveSession({
-        role: "siswa",
-        displayName: `Siswa (${rawCode})`,
-        identifier: rawCode,
-        nis: rawCode,
-        isDraft: true,
+    setLoading(true);
+    try {
+      const session = await authenticateRole({
+        role: "guru",
+        username: teacherIdentifier,
+        password: teacherPassword,
       });
+      setActiveSessionState(session);
+      setTeacherIdentifier("");
+      setTeacherPassword("");
+      setStatusMessage(
+        `Login Guru (${session.displayName}) berhasil. Mengalihkan ke Ruang Guru...`
+      );
+      router.replace("/guru");
+      router.refresh();
+    } catch (err) {
+      setStatusMessage(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleStudentLogin(e) {
+    e.preventDefault();
+    if (isLoggedIn) {
+      setStatusMessage(
+        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
+      );
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const session = await authenticateRole({
+        role: "siswa",
+        username: studentIdentifier,
+        password: studentPassword,
+      });
+      const matchedStudent = findStudentByIdentifier(students, studentIdentifier);
+      const targetHref = matchedStudent
+        ? getStudentWorkspaceHref(matchedStudent)
+        : getHomeHrefByRole("siswa", session);
+
+      setActiveSessionState(session);
       setStudentIdentifier("");
       setStudentPassword("");
-      router.push(`/siswa/${encodeURIComponent(rawCode)}`);
-      return;
+      setStatusMessage(
+        `Login Siswa (${session.displayName}) berhasil. Mengalihkan ke halaman siswa...`
+      );
+      router.replace(targetHref);
+      router.refresh();
+    } catch (err) {
+      setStatusMessage(err.message);
+    } finally {
+      setLoading(false);
     }
-
-    const storedPassword = String(matchedStudent.password || "").trim();
-    if (storedPassword !== "" && studentPassword !== storedPassword) {
-      setStatusMessage("Password akun siswa tidak sesuai.");
-      return;
-    }
-
-    saveSession({
-      role: "siswa",
-      studentId: matchedStudent.id,
-      nis: matchedStudent.nis || "",
-      displayName: getStudentDisplayName(matchedStudent),
-      identifier: matchedStudent.nis || matchedStudent.id,
-    });
-    setStudentIdentifier("");
-    setStudentPassword("");
-    router.push(getStudentWorkspaceHref(matchedStudent));
   }
 
   async function handleFlushQueue() {
@@ -393,44 +330,27 @@ export default function LoginPage() {
               Anda Sudah Masuk Akun ({activeSession.role})
             </p>
             <p className="text-lg font-bold text-slate-900">
-              {activeSession.displayName || activeSession.identifier}
+              {activeSession.displayName ||
+                activeSession.identifier ||
+                activeSession.username}
             </p>
-            {activeSession.identifier && (
+            {(activeSession.identifier || activeSession.username) && (
               <p className="text-xs text-slate-600">
-                Akun: <strong>{activeSession.identifier}</strong>
+                Akun:{" "}
+                <strong>
+                  {activeSession.identifier || activeSession.username}
+                </strong>
               </p>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {activeSession.role === "guru" && (
-              <Link
-                href="/guru"
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-              >
-                Masuk ke Ruang Guru →
-              </Link>
-            )}
-            {activeSession.role === "siswa" && (
-              <Link
-                href={
-                  activeSession.nis
-                    ? `/siswa/${encodeURIComponent(activeSession.nis)}`
-                    : "/siswa"
-                }
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-              >
-                Masuk ke Halaman Siswa →
-              </Link>
-            )}
-            {activeSession.role === "admin" && (
-              <Link
-                href="/admin"
-                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
-              >
-                Masuk ke Portal Admin →
-              </Link>
-            )}
+            <Link
+              href={getHomeHrefByRole(activeSession.role, activeSession)}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              Lanjut ke Workspace →
+            </Link>
 
             <button
               type="button"
@@ -466,7 +386,9 @@ export default function LoginPage() {
           <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900">
             Form login ke akun lain dikunci karena Anda sudah masuk sebagai{" "}
             <strong>
-              {activeSession.displayName || activeSession.identifier}
+              {activeSession.displayName ||
+                activeSession.identifier ||
+                activeSession.username}
             </strong>
             . Klik <strong>Keluar Akun</strong> di atas untuk berganti akun.
           </p>
@@ -543,6 +465,7 @@ export default function LoginPage() {
                   placeholder="Masukkan password guru..."
                   value={teacherPassword}
                   onChange={(e) => setTeacherPassword(e.target.value)}
+                  required
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
                 />
               </div>
@@ -587,6 +510,7 @@ export default function LoginPage() {
                   placeholder="Masukkan password siswa..."
                   value={studentPassword}
                   onChange={(e) => setStudentPassword(e.target.value)}
+                  required
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
                 />
               </div>
