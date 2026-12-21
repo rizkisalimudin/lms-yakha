@@ -3,11 +3,10 @@ import { sanitizePayload } from "./lmsSchema";
 
 const QUEUE_KEY = "yakha_lms_queue_v1";
 
-// Pengaman agar request ke Supabase tidak memicu ERR_INSUFFICIENT_RESOURCES
 const inflightPulls = new Map();
 const lastPullAt = new Map();
 const MAX_CONCURRENT_PULLS = 3;
-const PULL_COOLDOWN_MS = 3000;
+const PULL_COOLDOWN_MS = 2500;
 let activePulls = 0;
 const pullWaiters = [];
 
@@ -28,6 +27,14 @@ function releasePullSlot() {
   activePulls = Math.max(0, activePulls - 1);
   const next = pullWaiters.shift();
   if (next) next();
+}
+
+function invalidateTableCooldown(table) {
+  for (const key of Array.from(lastPullAt.keys())) {
+    if (key.startsWith(`${table}::`)) {
+      lastPullAt.delete(key);
+    }
+  }
 }
 
 function dataKey(table) {
@@ -57,7 +64,7 @@ export function setLocalRows(table, rows) {
   try {
     window.localStorage.setItem(dataKey(table), JSON.stringify(rows));
   } catch {
-    // Abaikan jika kuota penyimpanan browser penuh
+    // Abaikan jika kuota penuh
   }
 }
 
@@ -99,19 +106,18 @@ export async function syncPull(
   table,
   orderBy = "created_at",
   ascending = false,
-  { force = false } = {}
+  options = {}
 ) {
+  const force = Boolean(options?.force);
   const cached = getLocalRows(table);
   if (!supabase) return cached;
 
   const key = `${table}::${orderBy || ""}::${ascending ? "1" : "0"}`;
 
-  // Jika request yang sama sedang berjalan, tunggu hasilnya saja (tidak tembak ulang)
   if (inflightPulls.has(key)) {
     return inflightPulls.get(key);
   }
 
-  // Jika baru saja sukses ditarik dalam 3 detik terakhir dan tidak dipaksa refresh, pakai cache lokal
   const lastTime = lastPullAt.get(key) || 0;
   if (!force && cached.length > 0 && Date.now() - lastTime < PULL_COOLDOWN_MS) {
     return cached;
@@ -158,6 +164,7 @@ export async function syncCreate(table, rawPayload) {
 
   const currentLocal = getLocalRows(table);
   setLocalRows(table, [optimisticRow, ...currentLocal]);
+  invalidateTableCooldown(table);
 
   if (!supabase) {
     enqueueOperation(
@@ -194,7 +201,6 @@ export async function syncCreate(table, rawPayload) {
     ...currentLocal.filter((r) => r.id !== optimisticRow.id && r.id !== savedRow.id),
   ];
   setLocalRows(table, updatedLocal);
-  lastPullAt.delete(`${table}::created_at::0`);
   return savedRow;
 }
 
@@ -209,6 +215,7 @@ export async function syncUpdate(table, id, rawPatch) {
     row.id === id ? { ...row, ...patch } : row
   );
   setLocalRows(table, optimisticList);
+  invalidateTableCooldown(table);
 
   const optimisticRow = optimisticList.find((r) => r.id === id) || { id, ...patch };
 
@@ -240,7 +247,6 @@ export async function syncUpdate(table, id, rawPatch) {
   const savedRow = data || optimisticRow;
   const finalList = optimisticList.map((row) => (row.id === id ? savedRow : row));
   setLocalRows(table, finalList);
-  lastPullAt.delete(`${table}::created_at::0`);
   return savedRow;
 }
 
@@ -250,6 +256,7 @@ export async function syncDelete(table, id) {
     table,
     currentLocal.filter((row) => row.id !== id)
   );
+  invalidateTableCooldown(table);
 
   if (!supabase) {
     enqueueOperation(
@@ -263,13 +270,9 @@ export async function syncDelete(table, id) {
 
   const { error } = await supabase.from(table).delete().eq("id", id);
   if (error) {
-    enqueueOperation(
-      { action: "delete", table, id },
-      error.message
-    );
+    enqueueOperation({ action: "delete", table, id }, error.message);
     throw new Error(`Gagal hapus ${table} di Supabase (${error.message}). Masuk antrean lokal.`);
   }
-  lastPullAt.delete(`${table}::created_at::0`);
 }
 
 export async function syncFlushQueue() {
@@ -292,12 +295,16 @@ export async function syncFlushQueue() {
         if (error) throw error;
       } else if (item.action === "update" && item.id) {
         const clean = sanitizePayload(item.table, item.payload || {});
-        const { error } = await supabase.from(item.table).update(clean).eq("id", item.id);
+        const { error } = await supabase
+          .from(item.table)
+          .update(clean)
+          .eq("id", item.id);
         if (error) throw error;
       } else if (item.action === "delete" && item.id) {
         const { error } = await supabase.from(item.table).delete().eq("id", item.id);
         if (error) throw error;
       }
+      invalidateTableCooldown(item.table);
       flushed += 1;
     } catch (err) {
       remaining.push({

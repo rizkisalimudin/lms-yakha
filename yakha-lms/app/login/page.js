@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "@/lib/lmsSchema";
@@ -30,14 +30,10 @@ function stripYakhaMeta(value, fallback = "") {
   if (typeof value !== "string") return fallback;
   let cleaned = value;
   for (const marker of META_MARKERS) {
-    if (cleaned.includes(marker)) {
-      cleaned = cleaned.split(marker)[0];
-    }
+    if (cleaned.includes(marker)) cleaned = cleaned.split(marker)[0];
   }
   cleaned = cleaned.trim();
-  if (!cleaned || cleaned.startsWith("{") || cleaned.startsWith("[")) {
-    return fallback;
-  }
+  if (!cleaned || cleaned.startsWith("{") || cleaned.startsWith("[")) return fallback;
   return cleaned;
 }
 
@@ -59,6 +55,7 @@ function sanitizeSchoolConfig(rawCfg = {}) {
 
 export default function LoginPage() {
   const router = useRouter();
+  const loadingLockRef = useRef(false);
 
   const [role, setRole] = useState("guru");
   const [activeSession, setActiveSessionState] = useState(null);
@@ -69,10 +66,8 @@ export default function LoginPage() {
 
   const [adminUsername, setAdminUsername] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
-
   const [teacherIdentifier, setTeacherIdentifier] = useState("");
   const [teacherPassword, setTeacherPassword] = useState("");
-
   const [studentIdentifier, setStudentIdentifier] = useState("");
   const [studentPassword, setStudentPassword] = useState("");
 
@@ -85,11 +80,17 @@ export default function LoginPage() {
   const isLoggedIn = Boolean(activeSession && activeSession.role);
 
   const loadAuthSources = useCallback(async (showNotice = false) => {
+    if (loadingLockRef.current) return;
+    loadingLockRef.current = true;
     setLoading(true);
     setQueueItems(getQueue());
-    const errors = [];
 
+    const errors = [];
     try {
+      if (getQueue().length > 0) {
+        await syncFlushQueue().catch(() => {});
+      }
+
       const [cfgRes, stdRes] = await Promise.allSettled([
         syncPull(TABLES.schoolSettings, null, false),
         syncPull(TABLES.students, "created_at", false),
@@ -117,10 +118,9 @@ export default function LoginPage() {
             : `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
         );
       }
-    } catch (err) {
-      setStatusMessage(err.message);
     } finally {
       setQueueItems(getQueue());
+      loadingLockRef.current = false;
       setLoading(false);
     }
   }, []);
@@ -149,7 +149,6 @@ export default function LoginPage() {
         (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
       );
       if (cachedCfg) setSchool(sanitizeSchoolConfig(cachedCfg));
-
       setStudents(getLocalRows(TABLES.students));
       setQueueItems(getQueue());
       void loadAuthSources(false);
@@ -180,13 +179,7 @@ export default function LoginPage() {
 
   async function handleAdminLogin(e) {
     e.preventDefault();
-    if (isLoggedIn) {
-      setStatusMessage(
-        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
-      );
-      return;
-    }
-
+    if (isLoggedIn) return;
     setLoading(true);
     try {
       const session = await authenticateRole({
@@ -209,13 +202,7 @@ export default function LoginPage() {
 
   async function handleTeacherLogin(e) {
     e.preventDefault();
-    if (isLoggedIn) {
-      setStatusMessage(
-        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
-      );
-      return;
-    }
-
+    if (isLoggedIn) return;
     setLoading(true);
     try {
       const session = await authenticateRole({
@@ -240,13 +227,7 @@ export default function LoginPage() {
 
   async function handleStudentLogin(e) {
     e.preventDefault();
-    if (isLoggedIn) {
-      setStatusMessage(
-        "Akun sedang aktif. Klik 'Keluar Akun' terlebih dahulu sebelum masuk ke akun lain."
-      );
-      return;
-    }
-
+    if (isLoggedIn) return;
     setLoading(true);
     try {
       const session = await authenticateRole({
@@ -300,10 +281,7 @@ export default function LoginPage() {
     <main className="mx-auto max-w-3xl space-y-6 px-4 py-10">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <Link
-            href="/"
-            className="text-sm font-medium text-emerald-700 hover:underline"
-          >
+          <Link href="/" className="text-sm font-medium text-emerald-700 hover:underline">
             ← Kembali ke Beranda
           </Link>
           <h1 className="mt-1 text-2xl font-bold text-slate-900">
@@ -314,9 +292,7 @@ export default function LoginPage() {
 
         <span
           className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${
-            isLoggedIn
-              ? "bg-emerald-100 text-emerald-800"
-              : "bg-slate-200 text-slate-700"
+            isLoggedIn ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-700"
           }`}
         >
           {isLoggedIn ? "STATUS: SUDAH MASUK" : "STATUS: BELUM MASUK"}
@@ -330,20 +306,9 @@ export default function LoginPage() {
               Anda Sudah Masuk Akun ({activeSession.role})
             </p>
             <p className="text-lg font-bold text-slate-900">
-              {activeSession.displayName ||
-                activeSession.identifier ||
-                activeSession.username}
+              {activeSession.displayName || activeSession.identifier || activeSession.username}
             </p>
-            {(activeSession.identifier || activeSession.username) && (
-              <p className="text-xs text-slate-600">
-                Akun:{" "}
-                <strong>
-                  {activeSession.identifier || activeSession.username}
-                </strong>
-              </p>
-            )}
           </div>
-
           <div className="flex flex-wrap items-center gap-2">
             <Link
               href={getHomeHrefByRole(activeSession.role, activeSession)}
@@ -351,7 +316,6 @@ export default function LoginPage() {
             >
               Lanjut ke Workspace →
             </Link>
-
             <button
               type="button"
               onClick={handleLogout}
@@ -363,8 +327,7 @@ export default function LoginPage() {
         </section>
       ) : (
         <section className="rounded-2xl border border-slate-200 bg-slate-50 px-5 py-4 text-xs text-slate-700">
-          <strong>Status Sesi:</strong> Anda <strong>belum masuk</strong> ke akun
-          mana pun. Isi form di bawah untuk masuk.
+          <strong>Status Sesi:</strong> Anda <strong>belum masuk</strong> ke akun mana pun.
         </section>
       )}
 
@@ -377,69 +340,27 @@ export default function LoginPage() {
         onClearQueue={handleClearQueue}
       />
 
-      <div
-        className={`rounded-2xl border border-slate-200 bg-white p-6 shadow-sm ${
-          isLoggedIn ? "opacity-60" : ""
-        }`}
-      >
-        {isLoggedIn && (
-          <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900">
-            Form login ke akun lain dikunci karena Anda sudah masuk sebagai{" "}
-            <strong>
-              {activeSession.displayName ||
-                activeSession.identifier ||
-                activeSession.username}
-            </strong>
-            . Klik <strong>Keluar Akun</strong> di atas untuk berganti akun.
-          </p>
-        )}
-
-        <fieldset
-          disabled={isLoggedIn}
-          className="space-y-5 disabled:cursor-not-allowed"
-        >
+      <div className={`rounded-2xl border border-slate-200 bg-white p-6 shadow-sm ${isLoggedIn ? "opacity-60" : ""}`}>
+        <fieldset disabled={isLoggedIn} className="space-y-5 disabled:cursor-not-allowed">
           <div className="flex flex-wrap gap-2 border-b border-slate-100 pb-4">
-            <button
-              type="button"
-              onClick={() => setRole("guru")}
-              className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-                role === "guru"
-                  ? "bg-emerald-600 text-white"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              }`}
-            >
-              Guru
-            </button>
-            <button
-              type="button"
-              onClick={() => setRole("siswa")}
-              className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-                role === "siswa"
-                  ? "bg-emerald-600 text-white"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              }`}
-            >
-              Siswa
-            </button>
-            <button
-              type="button"
-              onClick={() => setRole("admin")}
-              className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-                role === "admin"
-                  ? "bg-emerald-600 text-white"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              }`}
-            >
-              Admin
-            </button>
+            {["guru", "siswa", "admin"].map((tabRole) => (
+              <button
+                key={tabRole}
+                type="button"
+                onClick={() => setRole(tabRole)}
+                className={`rounded-lg px-4 py-2 text-sm font-semibold capitalize ${
+                  role === tabRole
+                    ? "bg-emerald-600 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                {tabRole}
+              </button>
+            ))}
           </div>
 
           {role === "guru" && (
-            <form
-              onSubmit={handleTeacherLogin}
-              autoComplete="off"
-              className="space-y-4"
-            >
+            <form onSubmit={handleTeacherLogin} autoComplete="off" className="space-y-4">
               <h2 className="text-lg font-bold text-slate-900">Login Guru</h2>
               <div>
                 <label className="block text-xs font-bold text-slate-700">
@@ -447,8 +368,6 @@ export default function LoginPage() {
                 </label>
                 <input
                   type="text"
-                  autoComplete="off"
-                  placeholder="Contoh: rizkisalimudin@gmail.com"
                   value={teacherIdentifier}
                   onChange={(e) => setTeacherIdentifier(e.target.value)}
                   required
@@ -456,13 +375,9 @@ export default function LoginPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700">
-                  Password Guru
-                </label>
+                <label className="block text-xs font-bold text-slate-700">Password Guru</label>
                 <input
                   type="password"
-                  autoComplete="new-password"
-                  placeholder="Masukkan password guru..."
                   value={teacherPassword}
                   onChange={(e) => setTeacherPassword(e.target.value)}
                   required
@@ -480,20 +395,12 @@ export default function LoginPage() {
           )}
 
           {role === "siswa" && (
-            <form
-              onSubmit={handleStudentLogin}
-              autoComplete="off"
-              className="space-y-4"
-            >
+            <form onSubmit={handleStudentLogin} autoComplete="off" className="space-y-4">
               <h2 className="text-lg font-bold text-slate-900">Login Siswa</h2>
               <div>
-                <label className="block text-xs font-bold text-slate-700">
-                  NIS atau ID Siswa
-                </label>
+                <label className="block text-xs font-bold text-slate-700">NIS atau ID Siswa</label>
                 <input
                   type="text"
-                  autoComplete="off"
-                  placeholder="Masukkan NIS atau ID siswa..."
                   value={studentIdentifier}
                   onChange={(e) => setStudentIdentifier(e.target.value)}
                   required
@@ -501,13 +408,9 @@ export default function LoginPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700">
-                  Password Siswa
-                </label>
+                <label className="block text-xs font-bold text-slate-700">Password Siswa</label>
                 <input
                   type="password"
-                  autoComplete="new-password"
-                  placeholder="Masukkan password siswa..."
                   value={studentPassword}
                   onChange={(e) => setStudentPassword(e.target.value)}
                   required
@@ -525,20 +428,12 @@ export default function LoginPage() {
           )}
 
           {role === "admin" && (
-            <form
-              onSubmit={handleAdminLogin}
-              autoComplete="off"
-              className="space-y-4"
-            >
+            <form onSubmit={handleAdminLogin} autoComplete="off" className="space-y-4">
               <h2 className="text-lg font-bold text-slate-900">Login Admin</h2>
               <div>
-                <label className="block text-xs font-bold text-slate-700">
-                  Username Admin
-                </label>
+                <label className="block text-xs font-bold text-slate-700">Username Admin</label>
                 <input
                   type="text"
-                  autoComplete="off"
-                  placeholder="Username admin"
                   value={adminUsername}
                   onChange={(e) => setAdminUsername(e.target.value)}
                   required
@@ -546,13 +441,9 @@ export default function LoginPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700">
-                  Password Admin
-                </label>
+                <label className="block text-xs font-bold text-slate-700">Password Admin</label>
                 <input
                   type="password"
-                  autoComplete="new-password"
-                  placeholder="Password admin"
                   value={adminPassword}
                   onChange={(e) => setAdminPassword(e.target.value)}
                   required

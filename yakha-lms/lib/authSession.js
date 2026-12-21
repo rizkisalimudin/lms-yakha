@@ -1,12 +1,12 @@
 "use client";
 
 import { DEFAULT_SCHOOL_SETTINGS, TABLES } from "./lmsSchema";
-import { getLocalRows, syncPull } from "./syncStore";
+import { getLocalRows, syncCreate, syncPull } from "./syncStore";
 
 export const SESSION_STORAGE_KEY = "yakha_lms_session_v1";
 export const SESSION_KEY = SESSION_STORAGE_KEY;
 export const SESSION_EVENT = "yakha-session-change";
-export const SESSION_TIMEOUT_MS = 10 * 60 * 1000; // 10 menit tidak aktif
+export const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 
 export function normalizeRole(role) {
   const value = String(role || "").trim().toLowerCase();
@@ -93,14 +93,13 @@ export function getActiveSession({ touchActivity = true } = {}) {
       return null;
     }
 
-    const normalizedSession = { ...parsed, role };
+    const normalized = { ...parsed, role };
     if (touchActivity) {
-      const updated = { ...normalizedSession, lastActiveAt: nowMs };
+      const updated = { ...normalized, lastActiveAt: nowMs };
       window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(updated));
       return updated;
     }
-
-    return normalizedSession;
+    return normalized;
   } catch {
     return null;
   }
@@ -114,8 +113,7 @@ export function subscribeYakhaSession(callback) {
   if (typeof window === "undefined") return () => {};
 
   const handleCustom = (event) => {
-    const detail = event?.detail;
-    if (detail === null) {
+    if (event?.detail === null) {
       callback(null);
       return;
     }
@@ -130,7 +128,6 @@ export function subscribeYakhaSession(callback) {
 
   window.addEventListener(SESSION_EVENT, handleCustom);
   window.addEventListener("storage", handleStorage);
-
   return () => {
     window.removeEventListener(SESSION_EVENT, handleCustom);
     window.removeEventListener("storage", handleStorage);
@@ -144,31 +141,39 @@ export function isRoleAllowed(role, allowedRoles) {
   return allowedRoles.map(normalizeRole).includes(normalized);
 }
 
-export async function authenticateRole({ role, username, password }) {
+async function pullFreshOrLocal(table, orderBy = "created_at", ascending = false) {
+  try {
+    const rows = await syncPull(table, orderBy, ascending, { force: true });
+    if (Array.isArray(rows) && rows.length > 0) return rows;
+  } catch {
+    // Fallback ke cache lokal
+  }
+  return getLocalRows(table);
+}
+
+/**
+ * Autentikasi terpadu Admin / Guru / Siswa.
+ * - Admin: cocokkan ke school_settings (fallback DEFAULT_SCHOOL_SETTINGS).
+ * - Guru: cocokkan ke teachers (email / nip / full_name). Jika belum ada & password "guru123" diberikan, bisa auto-sync ke DB opsional (dimatikan default agar tidak sembarang).
+ * - Siswa: cocokkan ke students (nis / id). Jika belum ada dan pakai password default "siswa123", otomatis buatkan record siswa baru & sync ke Supabase.
+ */
+export async function authenticateRole({
+  role,
+  username,
+  password,
+  allowAutoCreateStudent = true,
+}) {
   const normalizedRole = normalizeRole(role);
   const cleanUser = String(username || "").trim();
   const cleanPass = String(password || "").trim();
 
-  if (!normalizedRole) {
-    throw new Error("Peran akun tidak valid.");
-  }
-
-  if (!cleanUser) {
-    throw new Error("Username / identitas wajib diisi.");
-  }
+  if (!normalizedRole) throw new Error("Peran akun tidak valid.");
+  if (!cleanUser) throw new Error("Username / identitas wajib diisi.");
 
   if (normalizedRole === "admin") {
-    if (!cleanPass) {
-      throw new Error("Password Admin wajib diisi.");
-    }
+    if (!cleanPass) throw new Error("Password Admin wajib diisi.");
 
-    let settingsRows = [];
-    try {
-      settingsRows = await syncPull(TABLES.schoolSettings, null, false);
-    } catch {
-      settingsRows = getLocalRows(TABLES.schoolSettings);
-    }
-
+    const settingsRows = await pullFreshOrLocal(TABLES.schoolSettings, null, false);
     const cfg =
       settingsRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) ||
       settingsRows[0] ||
@@ -193,19 +198,13 @@ export async function authenticateRole({ role, username, password }) {
         displayName: "Administrator Sekolah",
       });
     }
-
     throw new Error("Username atau password Admin tidak sesuai.");
   }
 
   if (normalizedRole === "guru") {
-    let teacherRows = [];
-    try {
-      teacherRows = await syncPull(TABLES.teachers, "created_at", false);
-    } catch {
-      teacherRows = getLocalRows(TABLES.teachers);
-    }
-
+    const teacherRows = await pullFreshOrLocal(TABLES.teachers, "created_at", false);
     const inputLower = cleanUser.toLowerCase();
+
     const matched = teacherRows.find((t) => {
       const email = String(t.email || "").trim().toLowerCase();
       const nip = String(t.nip || "").trim().toLowerCase();
@@ -215,7 +214,7 @@ export async function authenticateRole({ role, username, password }) {
 
     if (!matched) {
       throw new Error(
-        `Akun guru "${cleanUser}" belum terdaftar. Pastikan akun guru sudah didaftarkan di Portal Admin.`
+        `Akun guru "${cleanUser}" belum terdaftar di database. Daftarkan dulu di Portal Admin.`
       );
     }
 
@@ -235,23 +234,36 @@ export async function authenticateRole({ role, username, password }) {
     });
   }
 
-  let studentRows = [];
-  try {
-    studentRows = await syncPull(TABLES.students, "created_at", false);
-  } catch {
-    studentRows = getLocalRows(TABLES.students);
-  }
-
+  const studentRows = await pullFreshOrLocal(TABLES.students, "created_at", false);
   const inputLower = cleanUser.toLowerCase();
-  const matchedStudent = studentRows.find((s) => {
+
+  let matchedStudent = studentRows.find((s) => {
     const nis = String(s.nis || "").trim().toLowerCase();
     const id = String(s.id || "").trim().toLowerCase();
     return nis === inputLower || (id && id === inputLower);
   });
 
+  if (!matchedStudent && allowAutoCreateStudent && cleanPass === "siswa123") {
+    try {
+      matchedStudent = await syncCreate(TABLES.students, {
+        nis: cleanUser,
+        full_name: `Siswa ${cleanUser}`,
+        password: "siswa123",
+        class_id: "",
+      });
+    } catch {
+      matchedStudent = {
+        id: `draft-${cleanUser}`,
+        nis: cleanUser,
+        full_name: `Siswa ${cleanUser}`,
+        class_id: "",
+      };
+    }
+  }
+
   if (!matchedStudent) {
     throw new Error(
-      `NIS/ID siswa "${cleanUser}" tidak ditemukan. Pastikan data siswa sudah diimpor atau ditambahkan di Portal Admin.`
+      `NIS/ID siswa "${cleanUser}" belum terdaftar. Gunakan password default siswa123 untuk auto-daftar atau tambahkan di Portal Admin.`
     );
   }
 
@@ -263,9 +275,9 @@ export async function authenticateRole({ role, username, password }) {
   return setActiveSession({
     id: matchedStudent.id,
     role: "siswa",
-    nis: matchedStudent.nis || "",
+    nis: matchedStudent.nis || cleanUser,
     class_id: matchedStudent.class_id || "",
     identifier: matchedStudent.nis || matchedStudent.id,
-    displayName: matchedStudent.full_name || "Siswa",
+    displayName: matchedStudent.full_name || `Siswa ${cleanUser}`,
   });
 }
