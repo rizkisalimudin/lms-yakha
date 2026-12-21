@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AuthGate, { clearYakhaSession } from "@/components/AuthGate";
@@ -23,7 +23,7 @@ import { getActiveSession } from "@/lib/authSession";
 import { parseStudentFile, parseStudentText } from "@/lib/studentImporter";
 import SyncStatusBanner from "@/components/SyncStatusBanner";
 
-const TENDIK_STORE_KEY = TABLES.tendik || "tendik";
+const TENDIK_STORE_KEY = TABLES.tendik || "staff";
 const META_MARKERS = ["__YAKHA_META_V1__:", "YAKHA_META_V1__:"];
 
 function stripYakhaMeta(value, fallback = "") {
@@ -106,6 +106,9 @@ function isAdminStaff(item) {
 
 export default function AdminPage() {
   const router = useRouter();
+  const loadingLockRef = useRef(false);
+  const didMountRef = useRef(false);
+
   const [session, setSession] = useState(null);
   const [schoolForm, setSchoolForm] = useState(() =>
     sanitizeSchoolForm(DEFAULT_SCHOOL_SETTINGS)
@@ -137,72 +140,53 @@ export default function AdminPage() {
   const [statusMessage, setStatusMessage] = useState("Memuat data admin...");
   const [loading, setLoading] = useState(false);
 
-  async function loadAll(showNotice = true) {
+  const loadAll = useCallback(async (showNotice = true) => {
+    if (loadingLockRef.current) return;
+    loadingLockRef.current = true;
     setLoading(true);
-    setQueueItems(getQueue());
+
     const localTendik = getLocalRows(TENDIK_STORE_KEY);
     const errors = [];
 
     try {
-      const results = await Promise.allSettled([
-        syncPull(TABLES.schoolSettings, null, false),
-        syncPull(TABLES.classes, "created_at", false),
-        syncPull(TABLES.teachers, "created_at", false),
-        syncPull(TABLES.students, "created_at", false),
-        syncPull(TABLES.quotes, "created_at", false),
-        TABLES.tendik
-          ? syncPull(TABLES.tendik, "created_at", false)
-          : Promise.resolve(localTendik),
-      ]);
-
-      const [cfgRes, clsRes, tchRes, stdRes, qRes, tdkRes] = results;
-
-      let nextClsRows = classes;
-      if (cfgRes.status === "fulfilled") {
-        const cfgRows = cfgRes.value || [];
-        const cfg =
-          cfgRows.find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) || cfgRows[0];
-        if (cfg) setSchoolForm(sanitizeSchoolForm(cfg));
-      } else {
-        errors.push(cfgRes.reason?.message || "Gagal memuat pengaturan sekolah");
+      if (getQueue().length > 0) {
+        await syncFlushQueue().catch(() => {});
       }
+      setQueueItems(getQueue());
 
-      if (clsRes.status === "fulfilled") {
-        nextClsRows = clsRes.value || [];
-        setClasses(nextClsRows);
-      } else {
-        errors.push(clsRes.reason?.message || "Gagal memuat kelas");
-      }
+      const pullSafe = async (table, orderBy = "created_at", ascending = false) => {
+        try {
+          return await syncPull(table, orderBy, ascending);
+        } catch (err) {
+          errors.push(err?.message || `Gagal memuat ${table}`);
+          return getLocalRows(table);
+        }
+      };
 
-      if (tchRes.status === "fulfilled") {
-        setTeachers(tchRes.value || []);
-      } else {
-        errors.push(tchRes.reason?.message || "Gagal memuat data guru");
-      }
+      const [cfgRows, clsRows, tchRows, stdRows, qRows, tdkRows] =
+        await Promise.all([
+          pullSafe(TABLES.schoolSettings, null, false),
+          pullSafe(TABLES.classes, "created_at", false),
+          pullSafe(TABLES.teachers, "created_at", false),
+          pullSafe(TABLES.students, "created_at", false),
+          pullSafe(TABLES.quotes, "created_at", false),
+          pullSafe(TENDIK_STORE_KEY, "created_at", false),
+        ]);
 
-      if (stdRes.status === "fulfilled") {
-        setStudents(stdRes.value || []);
-      } else {
-        errors.push(stdRes.reason?.message || "Gagal memuat data siswa");
-      }
+      const cfg =
+        (cfgRows || []).find((r) => r.id === DEFAULT_SCHOOL_SETTINGS.id) ||
+        (cfgRows || [])[0];
+      if (cfg) setSchoolForm(sanitizeSchoolForm(cfg));
 
-      if (qRes.status === "fulfilled") {
-        setQuotes(qRes.value || []);
-      } else {
-        errors.push(qRes.reason?.message || "Gagal memuat quotes");
-      }
+      const nextClsRows = Array.isArray(clsRows) ? clsRows : [];
+      setClasses(nextClsRows);
+      setTeachers(Array.isArray(tchRows) ? tchRows : []);
+      setStudents(Array.isArray(stdRows) ? stdRows : []);
+      setQuotes(Array.isArray(qRows) ? qRows : []);
 
-      if (tdkRes.status === "fulfilled") {
-        const remoteTendik = tdkRes.value;
-        setTendikList(
-          Array.isArray(remoteTendik) && remoteTendik.length > 0
-            ? remoteTendik
-            : localTendik
-        );
-      } else {
-        setTendikList(localTendik);
-        errors.push(tdkRes.reason?.message || "Gagal memuat data tendik");
-      }
+      const nextTendik =
+        Array.isArray(tdkRows) && tdkRows.length > 0 ? tdkRows : localTendik;
+      setTendikList(nextTendik);
 
       const defaultClsId = nextClsRows[0]?.id || "";
       setStudentForm((prev) => ({
@@ -212,42 +196,43 @@ export default function AdminPage() {
       setImportClassId((prev) => prev || defaultClsId);
 
       if (showNotice) {
-        if (errors.length === 0) {
-          setStatusMessage(
-            "Data Admin tersinkron dengan Supabase & Local Storage."
-          );
-        } else {
-          setStatusMessage(
-            `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
-          );
-        }
+        setStatusMessage(
+          errors.length === 0
+            ? "Data Admin tersinkron dengan Supabase & Local Storage."
+            : `Sebagian data tersinkron. Catatan: ${errors.join(" | ")}`
+        );
       }
     } catch (err) {
       setTendikList(localTendik);
-      setStatusMessage(err.message);
+      setStatusMessage(err?.message || "Gagal memuat data admin.");
     } finally {
       setQueueItems(getQueue());
+      loadingLockRef.current = false;
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
+    if (didMountRef.current) return;
+    didMountRef.current = true;
+
     let active = true;
     const timer = setTimeout(() => {
       if (!active) return;
-          setSession(getActiveSession({ touchActivity: true }));
-          setClasses(getLocalRows(TABLES.classes));
-          setTeachers(getLocalRows(TABLES.teachers));
-          setTendikList(getLocalRows(TENDIK_STORE_KEY));
-          setStudents(getLocalRows(TABLES.students));
-          setQuotes(getLocalRows(TABLES.quotes));
-          const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
-            (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
-          );
-          if (cachedCfg) setSchoolForm(sanitizeSchoolForm(cachedCfg));
-          setQueueItems(getQueue());
-          loadAll(true);
+      setSession(getActiveSession({ touchActivity: true }));
+      setClasses(getLocalRows(TABLES.classes));
+      setTeachers(getLocalRows(TABLES.teachers));
+      setTendikList(getLocalRows(TENDIK_STORE_KEY));
+      setStudents(getLocalRows(TABLES.students));
+      setQuotes(getLocalRows(TABLES.quotes));
+      const cachedCfg = getLocalRows(TABLES.schoolSettings).find(
+        (r) => r.id === DEFAULT_SCHOOL_SETTINGS.id
+      );
+      if (cachedCfg) setSchoolForm(sanitizeSchoolForm(cachedCfg));
+      setQueueItems(getQueue());
+      void loadAll(true);
     }, 0);
+
     return () => {
       active = false;
       clearTimeout(timer);
@@ -669,7 +654,8 @@ export default function AdminPage() {
 
   function handleLogout() {
     clearYakhaSession();
-    router.push("/login");
+    router.replace("/login");
+    router.refresh();
   }
 
   function getClassName(classId) {
